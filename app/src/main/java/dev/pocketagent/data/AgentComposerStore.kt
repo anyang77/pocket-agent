@@ -17,7 +17,11 @@ data class StoredComposer(
 class AgentComposerStore(context: Context) {
     private val directory = File(context.filesDir, "agent-composers").apply { mkdirs() }
     private val revisions = mutableMapOf<Long, Long>()
-    @Synchronized fun reserveRevision(id: Long): Long = (revisions.getOrDefault(id, 0) + 1).also { revisions[id] = it }
+    // The UI reserves revisions; this lock must never cover disk operations.
+    private val revisionLock = Any()
+    fun reserveRevision(id: Long): Long = synchronized(revisionLock) {
+        (revisions.getOrDefault(id, 0) + 1).also { revisions[id] = it }
+    }
     @Synchronized fun load(id: Long): StoredComposer = runCatching {
         val root = JSONObject(AtomicFile(File(directory, "$id.json")).readFully().toString(Charsets.UTF_8))
         val queue = root.optJSONArray("queue") ?: JSONArray()
@@ -34,7 +38,7 @@ class AgentComposerStore(context: Context) {
     }.getOrDefault(StoredComposer())
 
     @Synchronized fun save(id: Long, value: StoredComposer, revision: Long) {
-        if (revisions[id] != revision) return
+        if (!synchronized(revisionLock) { revisions[id] == revision }) return
         val root = JSONObject().put("text", value.text)
             .put("attachments", JSONArray().apply { value.attachments.forEach { put(it.toJson()) } })
             .put("queue", JSONArray().apply {

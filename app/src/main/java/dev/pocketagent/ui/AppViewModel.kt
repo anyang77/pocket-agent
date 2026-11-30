@@ -1031,14 +1031,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var permissionRefreshJob: Job? = null
+
     fun refreshSystemPermissions() {
-        _state.update {
-            it.copy(
-                storageAccessGranted = hasStorageAccess(),
-                notificationPermissionGranted = hasNotificationPermission(),
-            )
+        permissionRefreshJob?.cancel()
+        permissionRefreshJob = viewModelScope.launch {
+            val storageGranted = withContext(Dispatchers.IO) { hasStorageAccess() }
+            val notificationsGranted = hasNotificationPermission()
+            _state.update {
+                it.copy(
+                    storageAccessGranted = storageGranted,
+                    notificationPermissionGranted = notificationsGranted,
+                )
+            }
+            retryWorkspaceConfiguration()
         }
-        retryWorkspaceConfiguration()
     }
 
     private fun retryWorkspaceConfiguration() {
