@@ -7,8 +7,11 @@ plugins {
 }
 
 val signingProperties = Properties().also { props ->
-    val file = rootProject.file("signing.properties")
-    if (file.exists()) file.inputStream().use { input -> props.load(input) }
+    val file = listOf(
+        rootProject.file("signing.properties"),
+        gradle.gradleUserHomeDir.resolve("pocket-agent/signing.properties"),
+    ).firstOrNull { it.isFile }
+    if (file != null) file.inputStream().use { input -> props.load(input) }
 }
 
 fun signingValue(key: String, envName: String): String? =
