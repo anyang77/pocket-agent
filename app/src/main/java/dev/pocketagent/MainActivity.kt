@@ -7,7 +7,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
@@ -33,7 +32,7 @@ class MainActivity : ComponentActivity() {
                 val darkTheme = isDarkTheme(state.themePreference)
                 val backgroundColor = MaterialTheme.colorScheme.background
                 val navigationColor = MaterialTheme.colorScheme.surface
-                SideEffect {
+                LaunchedEffect(backgroundColor, navigationColor, darkTheme) {
                     window.statusBarColor = backgroundColor.toArgb()
                     window.navigationBarColor = navigationColor.toArgb()
                     WindowCompat.getInsetsController(window, window.decorView).apply {

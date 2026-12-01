@@ -1552,8 +1552,11 @@ private fun RichText(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    val annotatedText = remember(text, inlineCodeBackground) {
+        inlineMarkdown(text, inlineCodeBackground)
+    }
     Text(
-        text = inlineMarkdown(text, inlineCodeBackground),
+        text = annotatedText,
         modifier = modifier,
         style = style,
         color = color,

@@ -90,7 +90,7 @@ import java.util.concurrent.atomic.AtomicLong
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val internalRuntime = TermuxRuntime(application)
-    private val auditLog = AuditLog(application)
+    private val auditLog = AuditLog(application, viewModelScope)
     @Volatile
     private var autoUseRoot = false
     private val rootDetector = RootDetector()
@@ -1455,7 +1455,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (probe.granted) {
                 retryWorkspaceConfiguration()
-                repairRuntimeOwnership()
             }
             installInternalRuntime()
         }
@@ -1492,38 +1491,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (probe.granted) {
                     retryWorkspaceConfiguration()
-                    repairRuntimeOwnership()
                 }
             }
         }
-    }
-
-    private suspend fun repairRuntimeOwnership() {
-        val owner = appContext.applicationInfo.uid
-        val path = shellQuote(internalRuntime.runtimeRoot.absolutePath)
-        val contextSource = shellQuote(
-            internalRuntime.runtimeRoot.parentFile?.absolutePath
-                ?: appContext.filesDir.absolutePath,
-        )
-        val result = commandRunner.run(
-            command = buildString {
-                append("chown -R $owner:$owner -- $path")
-                append(" && context=${'$'}(stat -c '%C' $contextSource)")
-                append(" && [ -n \"${'$'}context\" ]")
-                append(" && /system/bin/chcon -Rh \"${'$'}context\" $path")
-                append(" && if [ -x /system/bin/restorecon ]; then ")
-                append("/system/bin/restorecon -RF $path; fi")
-            },
-            workingDir = File("/"),
-            asRoot = true,
-            timeoutMs = 60_000,
-        )
-        auditLog.append(
-            "runtime",
-            "修复运行环境所有权",
-            result.output.ifBlank { result.error ?: "owner=$owner path=$path" },
-            if (result.exitCode == 0) "success" else "failed",
-        )
     }
 
     fun installInternalRuntime() {
@@ -3452,11 +3422,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                             entry
                                         }
                                     },
-                                )
-                            }
-                            _state.update {
-                                it.copy(
-                                    notice = event.message,
                                     agentRequestStartedAt = null,
                                     agentRetry = null,
                                 )

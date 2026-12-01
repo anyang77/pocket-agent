@@ -6,7 +6,7 @@ Android 上的移动 AI 编码工作区原型。目标不是复刻桌面 IDE，�
 读取项目 -> 修改文件 -> 运行构建/测试 -> 读取错误 -> 继续修复
 ```
 
-当前版本：**0.2.1**（`versionCode = 3`）。
+当前版本：**0.2.3**（`versionCode = 5`）。
 
 发行时同步递增 `app/build.gradle.kts` 中的 `versionName` 和 `versionCode`；设置页、欢迎页和 MCP 客户端版本统一读取 `BuildConfig.VERSION_NAME`。
 
