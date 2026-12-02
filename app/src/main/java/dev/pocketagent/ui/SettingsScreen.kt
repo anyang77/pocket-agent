@@ -44,13 +44,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import dev.pocketagent.BuildConfig
 import dev.pocketagent.data.AiSettings
+import dev.pocketagent.data.ModelServiceConnection
+import dev.pocketagent.data.ModelServicePreset
 import dev.pocketagent.ui.theme.ThemePreference
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,7 +60,7 @@ fun SettingsScreen(
     state: AppUiState,
     onSaveSettings: suspend (AiSettings) -> Boolean,
     onProfileSelected: (String) -> Unit,
-    onCreateProfile: (String, String, String, Int) -> Unit,
+    onCreateProfile: (String, AiSettings) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onThemePreferenceChanged: (ThemePreference) -> Unit,
     promptActions: PromptPresetActions,
@@ -69,6 +70,9 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var baseUrl by rememberSaveable(state.activeProfileId, state.settings.baseUrl) {
         mutableStateOf(state.settings.baseUrl)
+    }
+    var model by rememberSaveable(state.activeProfileId, state.settings.model) {
+        mutableStateOf(state.settings.model)
     }
     var apiKey by rememberSaveable(state.activeProfileId, state.settings.apiKey) {
         mutableStateOf(state.settings.apiKey)
@@ -90,9 +94,9 @@ fun SettingsScreen(
         NewProfileDialog(
             contextWindow = contextWindow,
             onDismiss = { showNewProfile = false },
-            onCreate = { name, base, key, context ->
+            onCreate = { name, settings ->
                 showNewProfile = false
-                onCreateProfile(name, base, key, context)
+                onCreateProfile(name, settings)
             },
         )
     }
@@ -154,23 +158,13 @@ fun SettingsScreen(
                         Icon(Icons.Outlined.Close, "关闭配置")
                     }
                 }
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("服务地址") },
-                    placeholder = { Text("https://api.deepseek.com/v1") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                )
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("API 密钥") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
+                ModelServiceFields(
+                    connection = ModelServiceConnection(baseUrl, model, apiKey),
+                    onChange = {
+                        baseUrl = it.baseUrl
+                        model = it.model
+                        apiKey = it.apiKey
+                    },
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("上下文窗口", style = MaterialTheme.typography.titleSmall)
@@ -184,7 +178,7 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        "${state.settings.model} · 思考 ${reasoningEffortLabel(state.settings.reasoningEffort)}",
+                        "$model · 思考 ${reasoningEffortLabel(state.settings.reasoningEffort)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -220,13 +214,14 @@ fun SettingsScreen(
                         val saved = onSaveSettings(
                             AiSettings(
                                 baseUrl = baseUrl.trim(),
-                                model = state.settings.model,
+                                model = model.trim(),
                                 apiKey = apiKey.trim(),
                                 contextWindow = contextWindow,
                                 workspacePath = state.workspacePath,
                                 reasoningEffort = dev.pocketagent.agent.ReasoningEffortSupport.retainSelection(
-                                    state.settings.reasoningEffort,
-                                    state.modelReasoningEfforts[state.settings.model].orEmpty(),
+                                    if (baseUrl.trim() == state.settings.baseUrl && model.trim() == state.settings.model)
+                                        state.settings.reasoningEffort else "auto",
+                                    state.modelReasoningEfforts[model.trim()].orEmpty(),
                                     if (customEffortsEnabled) selectedEfforts else null),
                                 customReasoningEfforts = if (customEffortsEnabled) selectedEfforts.toList() else null,
                             ),
@@ -235,7 +230,7 @@ fun SettingsScreen(
                     } },
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
-                    enabled = !state.modelSettingsSaving,
+                    enabled = !state.modelSettingsSaving && ModelServiceConnection(baseUrl, model, apiKey).isComplete,
                 ) { Text(if (state.modelSettingsSaving) "正在保存…" else "保存并刷新模型") }
                 state.modelSettingsError?.let { error ->
                     Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -331,6 +326,7 @@ fun SettingsScreen(
                                 if (selected) {
                                     IconButton(onClick = {
                                         baseUrl = state.settings.baseUrl
+                                        model = state.settings.model
                                         apiKey = state.settings.apiKey
                                         contextWindow = state.settings.contextWindow
                                         showEditProfile = true
@@ -399,44 +395,46 @@ private fun ThemeChoice(
 private fun NewProfileDialog(
     contextWindow: Int,
     onDismiss: () -> Unit,
-    onCreate: (String, String, String, Int) -> Unit,
+    onCreate: (String, AiSettings) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf("") }
-    var baseUrl by rememberSaveable { mutableStateOf("https://api.deepseek.com/v1") }
+    var baseUrl by rememberSaveable { mutableStateOf("") }
+    var model by rememberSaveable { mutableStateOf("") }
     var apiKey by rememberSaveable { mutableStateOf("") }
+    var nameEdited by rememberSaveable { mutableStateOf(false) }
+    val connection = ModelServiceConnection(baseUrl, model, apiKey)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建模型配置") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ModelServiceFields(
+                    connection = connection,
+                    onChange = {
+                        baseUrl = it.baseUrl
+                        model = it.model
+                        apiKey = it.apiKey
+                    },
+                    onPresetSelected = {
+                        if (!nameEdited) name = if (it == ModelServicePreset.CUSTOM) "自定义服务" else it.label
+                    },
+                )
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { name = it; nameEdited = true },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("配置名称") },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Base URL") },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("API Key") },
-                    visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                 )
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(name, baseUrl, apiKey, contextWindow) },
-                enabled = name.isNotBlank() && baseUrl.isNotBlank() && apiKey.isNotBlank(),
+                onClick = { onCreate(name, AiSettings(baseUrl, model, apiKey, contextWindow)) },
+                enabled = name.isNotBlank() && connection.isComplete,
             ) { Text("创建并切换") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

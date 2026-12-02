@@ -18,8 +18,8 @@ data class ModelProfile(
 )
 
 data class AiSettings(
-    val baseUrl: String = "https://api.deepseek.com/v1",
-    val model: String = "deepseek-chat",
+    val baseUrl: String = "",
+    val model: String = "",
     val apiKey: String = "",
     val contextWindow: Int = 128_000,
     val workspacePath: String = "",
@@ -106,18 +106,16 @@ class SettingsRepository(
     @Synchronized
     fun createProfile(
         name: String,
-        baseUrl: String,
-        apiKey: String,
-        contextWindow: Int,
+        settings: AiSettings,
     ): ModelProfile {
         val profiles = loadProfilesInternal().toMutableList()
         val profile = ModelProfile(
             id = UUID.randomUUID().toString(),
             name = name.trim().ifBlank { "模型配置 ${profiles.size + 1}" },
-            baseUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com/v1" },
-            model = "deepseek-chat",
-            apiKey = apiKey.trim(),
-            contextWindow = contextWindow.coerceIn(MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW),
+            baseUrl = settings.baseUrl.trim(),
+            model = settings.model.trim(),
+            apiKey = settings.apiKey.trim(),
+            contextWindow = settings.contextWindow.coerceIn(MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW),
             reasoningEffort = "auto",
         )
         profiles += profile
@@ -166,11 +164,8 @@ class SettingsRepository(
                             ModelProfile(
                                 id = id,
                                 name = item.optString("name", "模型配置"),
-                                baseUrl = item.optString(
-                                    "base_url",
-                                    "https://api.deepseek.com/v1",
-                                ),
-                                model = item.optString("model", "deepseek-chat"),
+                                baseUrl = item.optString("base_url"),
+                                model = item.optString("model"),
                                 apiKey = secretStore.getApiKey(id),
                                 contextWindow = item.optInt("context_window", 128_000)
                                     .coerceIn(MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW),
@@ -187,19 +182,12 @@ class SettingsRepository(
             if (!parsed.isNullOrEmpty()) return parsed
         }
 
-        val legacyBase = preferences.getString("base_url", null)
-            ?.ifBlank { null }
-            ?: "https://api.deepseek.com/v1"
-        val legacyModel = preferences.getString("model", null)
-            ?.ifBlank { null }
-            ?: "deepseek-chat"
+        val legacyBase = preferences.getString("base_url", null).orEmpty()
+        val legacyModel = preferences.getString("model", null).orEmpty()
         val migrated = ModelProfile(
             id = "profile-default",
-            name = if (legacyBase.contains("deepseek", ignoreCase = true)) {
-                "DeepSeek"
-            } else {
-                "默认配置"
-            },
+            name = ModelServicePreset.forAddress(legacyBase)
+                ?.takeUnless { it == ModelServicePreset.CUSTOM }?.label ?: "默认配置",
             baseUrl = legacyBase,
             model = legacyModel,
             apiKey = secretStore.getApiKey(),

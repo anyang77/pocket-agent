@@ -13,7 +13,7 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
 class ImageStudioControllerTest {
-    private val settings = AiSettings(model = "chosen-image", apiKey = "test-key")
+    private val settings = AiSettings(baseUrl = "https://example.test/v1", model = "chosen-image", apiKey = "test-key")
     private val allowed = AgentPermissions(mode = PermissionMode.AUTO, allowNetwork = true)
     private val png = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
     private suspend fun waitFor(controller: ImageStudioController, predicate: (ImageStudioState) -> Boolean) {

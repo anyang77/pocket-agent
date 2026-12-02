@@ -1094,31 +1094,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(welcomeVisible = true) }
     }
 
-    fun saveSettings(settings: AiSettings) {
-        viewModelScope.launch {
-            try {
-                val changed = settings.workspacePath.isNotBlank() && settings.workspacePath != _state.value.workspacePath
-                if (changed) {
-                    check(!anyAgentRunning()) { "请在所有对话任务结束后切换工作区" }
-                    withContext(Dispatchers.IO) {
-                        workspace.configure(settings.workspacePath)
-                        workspace.ensureWorkspace()
-                        settingsRepository.saveWorkspacePath(workspace.displayRoot)
-                    }
-                    workspaceNeedsConfiguration = false
-                    terminalManager.restart()
-                    _state.update { it.copy(workspacePath = workspace.displayRoot, activeFile = null,
-                        editorContent = "", editorDirty = false, currentDirectory = ".") }
-                    closeGitDiff()
-                    closeGitCommitDetail()
-                    refreshFiles()
-                }
-                saveModelSettings(settings)
-            } catch (error: CancellationException) { throw error }
-            catch (error: Exception) { _state.update { it.copy(notice = error.message ?: "配置保存失败") } }
-        }
-    }
-
     fun savePermissions(permissions: AgentPermissions) {
         _state.update { it.copy(permissions = permissions) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1185,17 +1160,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return viewModelScope.async(_state.value.currentConversationId?.let(_state::context) ?: kotlin.coroutines.EmptyCoroutineContext) { persistModelSettings(settings, profileId) }.await()
     }
 
+    private fun requireModelServiceSettings(settings: AiSettings) {
+        require(settings.baseUrl.isNotBlank()) { "服务地址不能为空" }
+        require(settings.baseUrl.trim().let { it.startsWith("https://") || it.startsWith("http://") }) {
+            "服务地址需要以 https:// 或 http:// 开头"
+        }
+        require(settings.apiKey.isNotBlank()) { "API 密钥不能为空" }
+        require(settings.model.isNotBlank()) { "模型 ID 不能为空" }
+    }
+
     private suspend fun persistModelSettings(settings: AiSettings, profileId: String): Boolean {
         _state.update { it.copy(modelSettingsSaving = true, modelSettingsError = null) }
         return try {
-            require(settings.baseUrl.isNotBlank()) { "服务地址不能为空" }
-            require(settings.baseUrl.trim().let { it.startsWith("https://") || it.startsWith("http://") }) {
-                "服务地址需要以 https:// 或 http:// 开头"
-            }
-            require(settings.apiKey.isNotBlank()) { "API 密钥不能为空" }
+            requireModelServiceSettings(settings)
             modelSettingsMutex.withLock {
                 val updated = settings.copy(baseUrl = settings.baseUrl.trim(), apiKey = settings.apiKey.trim(),
-                    workspacePath = _state.value.workspacePath)
+                    model = settings.model.trim(), workspacePath = _state.value.workspacePath)
                 val profiles = withContext(Dispatchers.IO) {
                     settingsRepository.save(updated, profileId)
                     settingsRepository.loadProfiles()
@@ -1281,9 +1261,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         settingsRepository.setActiveProfile(profileId)
     }
 
-    fun createModelProfile(name: String, baseUrl: String, apiKey: String, contextWindow: Int) =
+    fun createModelProfile(name: String, settings: AiSettings) =
         mutateModelProfiles("已创建模型配置 ${name.trim()}", selectActive = true) {
-            settingsRepository.createProfile(name, baseUrl, apiKey, contextWindow)
+            requireModelServiceSettings(settings)
+            settingsRepository.createProfile(name, settings)
         }
 
     fun deleteModelProfile(profileId: String) = mutateModelProfiles("模型配置已删除") {

@@ -202,7 +202,7 @@ fun PocketAgentApp(viewModel: AppViewModel) {
     if (!state.onboardingCompleted) {
         OnboardingScreen(
             state = state,
-            onSaveSettings = viewModel::saveSettings,
+            onSaveSettings = viewModel::saveModelSettings,
             onPermissionsChanged = viewModel::savePermissions,
             onInstallRuntime = viewModel::installInternalRuntime,
             onRequestStorageAccess = requestStorageAccess,

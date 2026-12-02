@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AdminPanelSettings
@@ -29,11 +28,9 @@ import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeveloperMode
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -43,13 +40,11 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,16 +62,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.pocketagent.agent.AgentPermissions
 import dev.pocketagent.data.AiSettings
+import dev.pocketagent.data.ModelServiceConnection
+import kotlinx.coroutines.launch
 
 @Composable
 fun OnboardingScreen(
     state: AppUiState,
-    onSaveSettings: (AiSettings) -> Unit,
+    onSaveSettings: suspend (AiSettings) -> Boolean,
     onPermissionsChanged: (AgentPermissions) -> Unit,
     onInstallRuntime: () -> Unit,
     onRequestStorageAccess: () -> Unit,
@@ -87,12 +83,17 @@ fun OnboardingScreen(
     var baseUrl by rememberSaveable(state.settings.baseUrl) {
         mutableStateOf(state.settings.baseUrl)
     }
+    var model by rememberSaveable(state.settings.model) {
+        mutableStateOf(state.settings.model)
+    }
     var apiKey by rememberSaveable(state.settings.apiKey) {
         mutableStateOf(state.settings.apiKey)
     }
     var contextWindow by rememberSaveable(state.settings.contextWindow) {
         mutableStateOf(state.settings.contextWindow)
     }
+    val scope = rememberCoroutineScope()
+    val connection = ModelServiceConnection(baseUrl, model, apiKey)
     val scrollState = rememberScrollState()
 
     LaunchedEffect(step) {
@@ -128,13 +129,13 @@ fun OnboardingScreen(
                     )
                     1 -> EnvironmentSetup(state, onInstallRuntime)
                     else -> ModelSetup(
-                        baseUrl = baseUrl,
-                        apiKey = apiKey,
-                        onBaseUrlChange = { baseUrl = it },
-                        onApiKeyChange = { apiKey = it },
-                        model = state.settings.model,
-                        modelsLoading = state.modelsLoading,
-                        modelsError = state.modelsError,
+                        connection = connection,
+                        onConnectionChange = {
+                            baseUrl = it.baseUrl
+                            model = it.model
+                            apiKey = it.apiKey
+                        },
+                        saveError = state.modelSettingsError,
                         contextWindow = contextWindow,
                         onContextWindowChange = { contextWindow = it },
                     )
@@ -147,8 +148,9 @@ fun OnboardingScreen(
                     0 -> (state.storageAccessGranted || state.capabilities.rootGranted) &&
                         state.notificationPermissionGranted
                     1 -> state.capabilities.internalTermuxReady
-                    else -> true
+                    else -> connection.isComplete && !state.modelSettingsSaving
                 },
+                modelSaving = state.modelSettingsSaving,
                 runtimeInstalling = state.internalRuntimeInstalling,
                 onBack = { if (step > 0) step-- },
                 onContinue = {
@@ -156,20 +158,18 @@ fun OnboardingScreen(
                         0 -> step = 1
                         1 -> step = 2
                         else -> {
-                            if (baseUrl.isNotBlank() && apiKey.isNotBlank()) {
-                                onSaveSettings(
-                                    AiSettings(
-                                        baseUrl = baseUrl.trim(),
-                                        model = state.settings.model,
-                                        apiKey = apiKey.trim(),
-                                        contextWindow = contextWindow,
-                                        workspacePath = state.workspacePath,
-                                        reasoningEffort = state.settings.reasoningEffort,
-                                        customReasoningEfforts = state.settings.customReasoningEfforts,
-                                    ),
-                                )
+                            scope.launch {
+                                val sameModel = baseUrl.trim() == state.settings.baseUrl &&
+                                    model.trim() == state.settings.model
+                                val saved = onSaveSettings(state.settings.copy(
+                                    baseUrl = baseUrl.trim(),
+                                    model = model.trim(),
+                                    apiKey = apiKey.trim(),
+                                    contextWindow = contextWindow,
+                                    reasoningEffort = if (sameModel) state.settings.reasoningEffort else "auto",
+                                ))
+                                if (saved) onFinish()
                             }
-                            onFinish()
                         }
                     }
                 },
@@ -285,6 +285,7 @@ private fun SetupActionBar(
     step: Int,
     canContinue: Boolean,
     runtimeInstalling: Boolean,
+    modelSaving: Boolean,
     onBack: () -> Unit,
     onContinue: () -> Unit,
     onSkipModel: () -> Unit,
@@ -303,6 +304,7 @@ private fun SetupActionBar(
                 if (step > 0) {
                     OutlinedButton(
                         onClick = onBack,
+                        enabled = !modelSaving,
                         modifier = Modifier.height(50.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
@@ -326,6 +328,7 @@ private fun SetupActionBar(
                             step == 0 -> "继续设置"
                             step == 1 && runtimeInstalling -> "环境安装中…"
                             step == 1 -> "继续设置"
+                            modelSaving -> "正在保存…"
                             else -> "保存并开始"
                         },
                         fontWeight = FontWeight.Bold,
@@ -337,6 +340,7 @@ private fun SetupActionBar(
             if (step == 2) {
                 TextButton(
                     onClick = onSkipModel,
+                    enabled = !modelSaving,
                     modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, bottom = 8.dp),
                 ) {
                     Text("暂时跳过，稍后在设置中配置模型")
@@ -761,20 +765,16 @@ private fun ToolGroup(icon: ImageVector, title: String, tools: List<String>) {
 
 @Composable
 private fun ModelSetup(
-    baseUrl: String,
-    apiKey: String,
-    onBaseUrlChange: (String) -> Unit,
-    onApiKeyChange: (String) -> Unit,
-    model: String,
-    modelsLoading: Boolean,
-    modelsError: String?,
+    connection: ModelServiceConnection,
+    onConnectionChange: (ModelServiceConnection) -> Unit,
+    saveError: String?,
     contextWindow: Int,
     onContextWindowChange: (Int) -> Unit,
 ) {
     StepIntroduction(
         stepLabel = "第三步 · 模型服务",
         title = "模型服务",
-        description = "填写兼容 OpenAI 接口的服务地址和 API Key。也可以暂时跳过，稍后在设置中配置。",
+        description = "选择供应商后填写 API Key，或手动配置兼容 OpenAI 的服务。保存后自动获取模型列表。",
     )
 
     Surface(
@@ -785,28 +785,8 @@ private fun ModelSetup(
         shape = RoundedCornerShape(18.dp),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("模型服务", style = MaterialTheme.typography.titleSmall)
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = onBaseUrlChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Base URL") },
-                placeholder = { Text("https://api.deepseek.com/v1") },
-                leadingIcon = { Icon(Icons.Outlined.Cloud, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-            )
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = onApiKeyChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("API Key") },
-                leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null) },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-            )
+            ModelServiceFields(connection = connection, onChange = onConnectionChange)
+            saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }
 
@@ -843,59 +823,6 @@ private fun ModelSetup(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (modelsLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            } else {
-                Icon(
-                    Icons.Outlined.Code,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = if (modelsError == null) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.tertiary
-                    },
-                )
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    when {
-                        modelsLoading -> "正在获取模型列表"
-                        modelsError != null -> "模型列表暂不可用"
-                        else -> "默认模型"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    when {
-                        modelsError != null -> modelsError
-                        else -> model
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (modelsError != null) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                )
-            }
-        }
     }
 
     InfoNote(

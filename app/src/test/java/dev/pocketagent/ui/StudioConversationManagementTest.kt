@@ -9,7 +9,7 @@ import java.io.File
 import java.nio.file.Files
 
 class StudioConversationManagementTest {
-    private val config = AiSettings(model = "image", apiKey = "test")
+    private val config = AiSettings(baseUrl = "https://example.test/v1", model = "image", apiKey = "test")
     private val allowed = AgentPermissions(mode = PermissionMode.AUTO, allowNetwork = true)
     private suspend fun waitFor(c: ImageStudioController, predicate: (ImageStudioState) -> Boolean) {
         withTimeout(5000) { while (!predicate(c.state.value)) delay(10) }
