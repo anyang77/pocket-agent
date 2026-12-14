@@ -13,7 +13,11 @@ import kotlinx.coroutines.sync.withLock
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.TimeUnit
 
 /**
@@ -40,6 +44,9 @@ class TermuxRuntime(context: Context) {
     private val execPreload = File(prefix, "lib/libtermux-exec-linker-ld-preload.so")
     private val marker = File(root, ".installed")
     private val toolchainsMarker = File(root, ".toolchains-apt-v1")
+    private val platformTools = BundledPlatformTools(appContext, root)
+    private val wget = BundledWget(appContext, root)
+    private val relocatedExec = File(appContext.applicationInfo.nativeLibraryDir, "libpocket_exec_compat.so")
 
     @Volatile
     private var activeProcess: Process? = null
@@ -116,7 +123,12 @@ class TermuxRuntime(context: Context) {
         val installOutput = StringBuilder()
         val result = run(
             command = """
-                set -e
+                set -euo pipefail
+                archives=${shellQuote(File(prefix, "var/cache/apt").absolutePath)}/toolchains
+                mkdir -p "${'$'}archives"
+                download_dir=${'$'}(mktemp -d "${'$'}archives/install.XXXXXXXX")
+                trap 'rm -rf -- "${'$'}download_dir"' EXIT
+                mkdir -p "${'$'}download_dir/partial"
                 export DEBIAN_FRONTEND=noninteractive
                 mirrors=($mirrorArray)
                 mirror_names=($mirrorNames)
@@ -125,7 +137,7 @@ class TermuxRuntime(context: Context) {
                     printf '__APT_MIRROR__:%s\n' "${'$'}{mirror_names[${'$'}index]}"
                     printf 'deb %s stable main\n' "${'$'}{mirrors[${'$'}index]}" \
                         > ${shellQuote(File(prefix, "etc/apt/sources.list").absolutePath)}
-                    if apt-get update -y \
+                    if apt-get update -y --error-on=any \
                         -o Acquire::Retries=2 \
                         -o Acquire::http::Timeout=20 \
                         -o Acquire::https::Timeout=20; then
@@ -137,10 +149,12 @@ class TermuxRuntime(context: Context) {
                     echo "所有软件源均连接失败" >&2
                     exit 1
                 }
-                apt-get install --download-only -y --no-install-recommends python python-pip npm nodejs clang make git openssh shellcheck ripgrep openjdk-17 rust
-                total=${'$'}(ls ${prefix.absolutePath}/var/cache/apt/archives/*.deb | wc -l)
+                apt-get -o Dir::Cache::archives="${'$'}download_dir" install --download-only -y --no-install-recommends ${TOOLCHAIN_PACKAGES.joinToString(" ")}
+                shopt -s nullglob
+                debs=("${'$'}download_dir"/*.deb)
+                total=${'$'}{#debs[@]}
                 index=0
-                for deb in ${prefix.absolutePath}/var/cache/apt/archives/*.deb; do
+                for deb in "${'$'}{debs[@]}"; do
                     [ -f "${'$'}deb" ] || continue
                     index=${'$'}((index + 1))
                     echo "__PKG_EXTRACTING__:${'$'}index:${'$'}total:${'$'}(basename "${'$'}deb")"
@@ -204,6 +218,8 @@ class TermuxRuntime(context: Context) {
                 "apt toolchain extraction reported errors: ${result.error.orEmpty()} " +
                     result.output.takeLast(2_000),
             )
+            onProgress("工具链下载或解压失败，可重试", 0f)
+            return@withContext false
         }
         onProgress("迁移工具链运行路径", 0.94f)
         relocateTextAndSymlinks(prefix)
@@ -213,15 +229,17 @@ class TermuxRuntime(context: Context) {
             onProgress("开发工具链安装失败，可重试", 0f)
             return@withContext false
         }
-        onProgress("验证 Python、Node、Java、Rust、clang、ripgrep、ShellCheck", 0.98f)
-        val rustValidation = run(
-            command = "rustc --version && cargo --version && rustfmt --version",
+        onProgress("验证开发工具链的编译、子进程和本地操作", 0.98f)
+        val validation = run(
+            command = appContext.assets.open("runtime/toolchain-smoke.sh").bufferedReader().use { it.readText() },
             workingDir = home,
-            timeoutMs = 30_000,
+            timeoutMs = 120_000,
         )
-        if (rustValidation.exitCode != 0) {
-            Log.e(TAG, "Rust toolchain validation failed: ${rustValidation.error.orEmpty()} ${rustValidation.output}")
-            onProgress("Rust 工具链验证失败，可重试", 0f)
+        if (validation.exitCode != 0) {
+            Log.e(TAG, "Toolchain validation failed: ${validation.error.orEmpty()} ${validation.output}")
+            val detail = validation.output.lineSequence().lastOrNull { it.isNotBlank() }
+                ?.take(180) ?: validation.error.orEmpty()
+            onProgress("开发工具链自检失败：$detail", 0f)
             return@withContext false
         }
         toolchainsMarker.writeText(TOOLCHAIN_VERSION)
@@ -247,49 +265,17 @@ class TermuxRuntime(context: Context) {
             )
         }
         ensureAptConfig()
-
         val start = System.currentTimeMillis()
         val process = try {
             ProcessBuilder(shellCommand(command))
                 .directory(workingDir)
                 .redirectErrorStream(true)
                 .apply {
-                    environment().apply {
-                        put("PREFIX", prefix.absolutePath)
-                        put("TERMUX_PREFIX", prefix.absolutePath)
-                        put("TERMUX__PREFIX", prefix.absolutePath)
-                        put("TERMUX__ROOTFS", root.absolutePath)
-                        put("TERMUX_APP__DATA_DIR", appContext.filesDir.absolutePath)
-                        put("TERMUX_APP__LEGACY_DATA_DIR", "/data/data/${appContext.packageName}/files")
-                        put("HOME", home.absolutePath)
-                        put("JAVA_HOME", File(prefix, "lib/jvm/java-17-openjdk").absolutePath)
-                        put("GRADLE_USER_HOME", File(home, ".gradle").absolutePath)
-                        put("JAVA_TOOL_OPTIONS", "-Djdk.lang.Process.launchMechanism=FORK -Duser.home=${home.absolutePath} -Djava.io.tmpdir=${File(prefix, "tmp").absolutePath}")
-                        put("TMPDIR", File(prefix, "tmp").apply { mkdirs() }.absolutePath)
-                        put(
-                            "PATH",
-                            "${prefix.absolutePath}/bin:/system/bin:/system/xbin",
-                        )
-                        put("LD_LIBRARY_PATH", File(prefix, "lib").absolutePath)
-                        put("APT_CONFIG", File(prefix, "etc/apt/apt.conf").absolutePath)
-                        put("SSL_CERT_FILE", File(prefix, "etc/tls/cert.pem").absolutePath)
-                        put("OPENSSL_CONF", File(prefix, "etc/tls/openssl.cnf").absolutePath)
-                        put("GIT_EXEC_PATH", File(prefix, "libexec/git-core").absolutePath)
-                        put("GIT_TEMPLATE_DIR", File(prefix, "share/git-core/templates").absolutePath)
-                        put("GIT_SSL_CAINFO", File(prefix, "etc/tls/cert.pem").absolutePath)
-                        put("TERM", "xterm-256color")
-                        put("LANG", "C.UTF-8")
-                        put("PWD", workingDir.absolutePath)
-                        if (needsSystemLinker && execPreload.isFile) {
-                            put("LD_PRELOAD", execPreload.absolutePath)
-                            put("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE", "force")
-                            put(
-                                "ANDROID__BUILD_VERSION_SDK",
-                                Build.VERSION.SDK_INT.toString(),
-                            )
-                        }
-                        putAll(extraEnv)
+                    for (entry in environmentArray()) {
+                        environment()[entry.substringBefore('=')] = entry.substringAfter('=')
                     }
+                    environment()["PWD"] = workingDir.absolutePath
+                    environment().putAll(extraEnv)
                 }
                 .start()
         } catch (error: Exception) {
@@ -331,6 +317,7 @@ class TermuxRuntime(context: Context) {
     }
 
     fun environmentArray(): Array<String> {
+        if (isBaseReady()) ensurePkgCompat()
         val tmp = File(prefix, "tmp").apply { mkdirs() }
         return buildList {
             addAll(arrayOf(
@@ -345,8 +332,8 @@ class TermuxRuntime(context: Context) {
             "GRADLE_USER_HOME=${home.absolutePath}/.gradle",
             "JAVA_TOOL_OPTIONS=-Djdk.lang.Process.launchMechanism=FORK -Duser.home=${home.absolutePath} -Djava.io.tmpdir=${tmp.absolutePath}",
             "TMPDIR=${tmp.absolutePath}",
-            "PATH=${prefix.absolutePath}/bin:/system/bin:/system/xbin",
-            "LD_LIBRARY_PATH=${prefix.absolutePath}/lib",
+            "PATH=${root.absolutePath}/pkg-compat-bin:${prefix.absolutePath}/bin:${root.absolutePath}/pkg-compat/data/data/com.termux/files/usr/bin:/system/bin:/system/xbin",
+            "LD_LIBRARY_PATH=${prefix.absolutePath}/lib:${root.absolutePath}/pkg-compat/data/data/com.termux/files/usr/lib",
             "APT_CONFIG=${prefix.absolutePath}/etc/apt/apt.conf",
             "SSL_CERT_FILE=${prefix.absolutePath}/etc/tls/cert.pem",
             "OPENSSL_CONF=${prefix.absolutePath}/etc/tls/openssl.cnf",
@@ -357,8 +344,13 @@ class TermuxRuntime(context: Context) {
             "TERM=xterm-256color",
             "LANG=C.UTF-8",
             ))
+            val preloads = buildList {
+                // Resolve the upstream executable path before termux-exec launches it.
+                if (relocatedExec.isFile) add(relocatedExec.absolutePath)
+                if (needsSystemLinker && execPreload.isFile) add(execPreload.absolutePath)
+            }
+            if (preloads.isNotEmpty()) add("LD_PRELOAD=${preloads.joinToString(":")}")
             if (needsSystemLinker && execPreload.isFile) {
-                add("LD_PRELOAD=${execPreload.absolutePath}")
                 add("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE=force")
                 add("ANDROID__BUILD_VERSION_SDK=${Build.VERSION.SDK_INT}")
             }
@@ -458,16 +450,38 @@ class TermuxRuntime(context: Context) {
 
     private fun relocateTextAndSymlinks(staging: File) {
         val oldPrefix = "/data/data/com.termux/files/usr"
-        staging.walkTopDown().forEach { file ->
-            if (file.isFile && file.length() < 2_000_000) {
-                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@forEach
-                if (bytes.any { it == 0.toByte() }) return@forEach
-                val text = bytes.toString(Charsets.UTF_8)
-                if (text.contains(oldPrefix)) {
-                    file.writeText(text.replace(oldPrefix, prefix.absolutePath))
+        // Never descend into symlinks or rewrite a symlink target as a text file.
+        val stagingPath = staging.toPath()
+        Files.walkFileTree(stagingPath, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult =
+                if (dir == stagingPath.resolve("tmp") || dir == stagingPath.resolve("var")) {
+                    // User/build scratch space and package records are not toolchain payload.
+                    FileVisitResult.SKIP_SUBTREE
+                } else {
+                    FileVisitResult.CONTINUE
                 }
+
+            override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isSymbolicLink) {
+                    val before = Files.readSymbolicLink(path).toString()
+                    val relocated = remapLink(before)
+                    if (before != relocated) {
+                        Files.delete(path)
+                        Files.createSymbolicLink(path, File(relocated).toPath())
+                    }
+                } else if (attrs.isRegularFile && attrs.size() < 2_000_000) {
+                    val file = path.toFile()
+                    val bytes = runCatching { file.readBytes() }.getOrNull() ?: return FileVisitResult.CONTINUE
+                    if (bytes.none { it == 0.toByte() }) {
+                        val text = bytes.toString(Charsets.UTF_8)
+                        if (text.contains(oldPrefix) && text.toByteArray(Charsets.UTF_8).contentEquals(bytes)) {
+                            file.writeText(text.replace(oldPrefix, prefix.absolutePath))
+                        }
+                    }
+                }
+                return FileVisitResult.CONTINUE
             }
-        }
+        })
     }
 
     private fun ensureJavaLinks() {
@@ -479,6 +493,47 @@ class TermuxRuntime(context: Context) {
             link.delete()
             link.parentFile?.mkdirs()
             Files.createSymbolicLink(link.toPath(), target.toPath())
+        }
+    }
+
+    @Synchronized
+    private fun ensurePkgCompat() {
+        val wrappers = File(root, "pkg-compat-bin").apply { mkdirs() }
+        val helpers = File(root, "pkg-compat-lib").apply { mkdirs() }
+        fun install(target: File, body: String) {
+            val content = "#!${bash.absolutePath}\n$body"
+            if (target.isFile && target.readText() == content && target.canExecute()) return
+            val temporary = File.createTempFile("wrapper-", ".tmp", target.parentFile)
+            try {
+                temporary.writeText(content)
+                chmod(temporary, 0x1C0)
+                check(temporary.renameTo(target)) { "Cannot install ${target.name} wrapper" }
+            } finally {
+                temporary.delete()
+            }
+        }
+        for ((target, asset) in listOf(File(wrappers, "pkg") to "pkg", File(helpers, "dpkg") to "dpkg")) {
+            val body = appContext.assets.open("runtime/$asset-compat.sh").bufferedReader().use { it.readText() }
+            install(target, body)
+        }
+        runCatching { wget.prepare(prefix)?.let { install(File(wrappers, "wget"), it) } }.onFailure {
+            Log.e(TAG, "Unable to prepare bundled wget", it)
+        }
+        val bundled = runCatching { platformTools.prepare() }.onFailure {
+            Log.e(TAG, "Unable to prepare bundled ADB / Fastboot", it)
+        }.getOrNull()
+        for (tool in BundledPlatformTools.NAMES) {
+            val body = if (bundled != null) bundled.wrapper(tool) else """
+                usr="${'$'}TERMUX__ROOTFS/pkg-compat/data/data/com.termux/files/usr"
+                if [[ ! -x "${'$'}usr/bin/$tool" ]]; then
+                    if [[ -x "${'$'}PREFIX/bin/$tool" ]]; then exec "${'$'}PREFIX/bin/$tool" "${'$'}@"; fi
+                    echo 'Run pkg install android-tools first' >&2
+                    exit 127
+                fi
+                export LD_LIBRARY_PATH="${'$'}usr/lib:${'$'}PREFIX/lib"
+                exec "${'$'}usr/bin/$tool" "${'$'}@"
+            """.trimIndent() + "\n"
+            install(File(wrappers, tool), body)
         }
     }
 
@@ -587,6 +642,10 @@ class TermuxRuntime(context: Context) {
         private const val RUNTIME_VERSION = "termux-bootstrap-dynamic-v6"
         private const val LEGACY_RUNTIME_PREFIX = "termux-bootstrap-python-pip-node-clang"
         private const val TOOLCHAIN_VERSION = "apt-python-node-java-rust-clang-shellcheck-ripgrep-v5"
+        private val TOOLCHAIN_PACKAGES = listOf(
+            "python", "python-pip", "npm", "nodejs", "clang", "make", "git", "openssh",
+            "shellcheck", "ripgrep", "openjdk-17", "rust",
+        )
         private data class AptMirror(val label: String, val url: String)
 
         private val APT_MIRRORS = listOf(
