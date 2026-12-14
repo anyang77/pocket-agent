@@ -132,6 +132,7 @@ fun AgentScreen(
     onRefreshModels: () -> Unit,
     promptActions: PromptPresetActions,
     onSelectConversation: (Long) -> Unit,
+    onOpenWorkspacePicker: () -> Unit,
     onDeleteConversation: (Long) -> Unit,
     onApprovePending: () -> Unit,
     onDenyPending: () -> Unit,
@@ -147,6 +148,7 @@ fun AgentScreen(
     modifier: Modifier = Modifier,
 ) {
     var historyVisible by rememberSaveable { mutableStateOf(false) }
+    var inheritanceVisible by rememberSaveable { mutableStateOf(false) }
     var promptManagerVisible by rememberSaveable { mutableStateOf(false) }
     var autoFollow by rememberSaveable { mutableStateOf(true) }
     val listState = rememberLazyListState()
@@ -218,7 +220,7 @@ fun AgentScreen(
     state.pendingResumeDeepId?.let { deepId ->
         AlertDialog(onDismissRequest = { onSend("/resume-cancel") },
             title = { Text("继承并替换当前对话？") },
-            text = { Text("当前消息和待执行队列将被源会话的上下文副本替换，原有目标历史不会保留。源会话不受影响，本对话继续使用当前模型。") },
+            text = { Text("当前消息、待执行队列和草稿将被清除并载入源会话的上下文。源会话不受影响，本对话继续使用当前模型。") },
             confirmButton = { TextButton(onClick = { onSend("/resume-confirm $deepId") }) { Text("确认替换并继承") } },
             dismissButton = { TextButton(onClick = { onSend("/resume-cancel") }) { Text("取消") } })
     }
@@ -257,24 +259,23 @@ fun AgentScreen(
         )
     }
 
-    if (historyVisible) {
-        ModalBottomSheet(
-            onDismissRequest = { historyVisible = false },
-            sheetState = sheetState,
-        ) {
+    if (historyVisible || inheritanceVisible) {
+        val inheriting = inheritanceVisible
+        fun closeHistory() { historyVisible = false; inheritanceVisible = false }
+        ModalBottomSheet(onDismissRequest = { closeHistory() }, sheetState = sheetState) {
             ConversationHistory(
-                conversations = state.conversations,
+                conversations = if (inheriting) state.conversations.filter {
+                    it.id != state.currentConversationId && it.deepId.isNotBlank()
+                } else state.conversations,
                 currentId = state.currentConversationId,
                 runningIds = state.runningConversationIds,
-                onSelect = {
-                    onSelectConversation(it)
-                    historyVisible = false
+                inheriting = inheriting,
+                onSelect = { conversation ->
+                    closeHistory()
+                    if (inheriting) onSend("/resume ${conversation.deepId}")
+                    else onSelectConversation(conversation.id)
                 },
                 onDelete = onDeleteConversation,
-                onNew = {
-                    onNewConversation()
-                    historyVisible = false
-                },
             )
         }
     }
@@ -301,7 +302,9 @@ fun AgentScreen(
             onPromptSelected = { id -> coroutineScope.launch { promptActions.select(id) } },
             onManagePrompts = { promptManagerVisible = true },
             onNewConversation = onNewConversation,
+            onInheritConversation = { inheritanceVisible = true },
             onOpenHistory = { historyVisible = true },
+            onOpenWorkspacePicker = onOpenWorkspacePicker,
         )
 
         Box(
@@ -418,31 +421,23 @@ private fun ConversationHistory(
     conversations: List<ConversationSummary>,
     currentId: Long?,
     runningIds: Set<Long>,
-    onSelect: (Long) -> Unit,
+    inheriting: Boolean,
+    onSelect: (ConversationSummary) -> Unit,
     onDelete: (Long) -> Unit,
-    onNew: () -> Unit,
 ) {
     val formatter = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
     val context = LocalContext.current
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("历史对话", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "${conversations.size} 个本地会话 · 长按 ID 复制，可发到其他对话继承",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            TextButton(onClick = onNew) { Text("新对话") }
-        }
+        Text(if (inheriting) "继承对话" else "历史对话", style = MaterialTheme.typography.titleMedium)
+        Text(
+            if (inheriting) "选择要继承的对话，只复制上下文，不切换工作区。" else "点按切换 · 长按复制深度 ID",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         if (conversations.isEmpty()) {
             Text(
-                "还没有历史对话",
+                if (inheriting) "没有可继承的对话" else "还没有历史对话",
                 modifier = Modifier.padding(vertical = 24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -453,10 +448,25 @@ private fun ConversationHistory(
             ) {
                 items(conversations, key = { it.id }) { conversation ->
                     val current = conversation.id == currentId
+                    val enabled = !inheriting || (currentId != null && currentId !in runningIds && conversation.id !in runningIds)
+                    val copyDeepId: (() -> Unit)? = if (inheriting || conversation.deepId.isBlank()) null else {
+                        {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("深度 ID", conversation.deepId))
+                            android.widget.Toast.makeText(context, "深度 ID 已复制", android.widget.Toast.LENGTH_SHORT).show()
+                            Unit
+                        }
+                    }
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelect(conversation.id) },
+                            .combinedClickable(
+                                enabled = enabled,
+                                onClickLabel = if (inheriting) "继承对话" else "切换对话",
+                                onClick = { onSelect(conversation) },
+                                onLongClickLabel = if (copyDeepId != null) "复制深度 ID" else null,
+                                onLongClick = copyDeepId,
+                            ),
                         shape = RoundedCornerShape(16.dp),
                         color = if (current) {
                             MaterialTheme.colorScheme.primaryContainer
@@ -497,28 +507,29 @@ private fun ConversationHistory(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val copyDeepId = {
-                                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                        .setPrimaryClip(ClipData.newPlainText("深度 ID", conversation.deepId))
-                                    android.widget.Toast.makeText(context, "深度 ID 已复制", android.widget.Toast.LENGTH_SHORT).show()
+                                if (conversation.workspacePath.isNotBlank()) {
+                                    Text(
+                                        "工作区：${conversation.workspacePath}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                                Text(
-                                    "深度 ID：${conversation.deepId}",
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).combinedClickable(
-                                        onClickLabel = "复制深度 ID", onClick = copyDeepId,
-                                        onLongClickLabel = "复制深度 ID", onLongClick = copyDeepId,
-                                    ).padding(vertical = 8.dp),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                                 Text(
                                     formatter.format(Date(conversation.updatedAt)),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (current) {
+                                    Text("当前对话", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
                             }
-                            IconButton(onClick = { onDelete(conversation.id) }, enabled = conversation.id !in runningIds) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "删除对话")
+                            if (!inheriting) {
+                                IconButton(onClick = { onDelete(conversation.id) }, enabled = conversation.id !in runningIds) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "删除对话")
+                                }
                             }
                         }
                     }

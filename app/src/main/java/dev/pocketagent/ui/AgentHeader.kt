@@ -1,5 +1,6 @@
 package dev.pocketagent.ui
 
+import dev.pocketagent.data.chatModelChoices
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -64,9 +66,12 @@ fun AgentHeaderBar(
     onPromptSelected: (String?) -> Unit,
     onManagePrompts: () -> Unit,
     onNewConversation: () -> Unit,
+    onInheritConversation: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenWorkspacePicker: () -> Unit,
 ) {
     var modelMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var conversationMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var usageMenuExpanded by rememberSaveable { mutableStateOf(false) }
 
     val activeProfile = state.modelProfiles.firstOrNull { it.id == state.activeProfileId }
@@ -166,12 +171,36 @@ fun AgentHeaderBar(
                 contentDescription = "历史对话",
                 onClick = onOpenHistory,
             )
-            AgentIconAction(
-                icon = Icons.Outlined.AddComment,
-                contentDescription = "新对话",
-                onClick = onNewConversation,
-            )
+            Box {
+                AgentIconAction(
+                    icon = Icons.Outlined.AddComment,
+                    contentDescription = "对话菜单",
+                    onClick = { conversationMenuExpanded = true },
+                )
+                DropdownMenu(expanded = conversationMenuExpanded, onDismissRequest = { conversationMenuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("新建对话") }, onClick = {
+                        conversationMenuExpanded = false
+                        onNewConversation()
+                    })
+                    DropdownMenuItem(text = { Text("继承对话") }, onClick = {
+                        conversationMenuExpanded = false
+                        onInheritConversation()
+                    })
+                }
+            }
         }
+
+        Text(
+            text = state.workspacePath.takeIf { it.isNotBlank() }?.let { "工作区：$it" } ?: "选择工作区",
+            modifier = Modifier.fillMaxWidth()
+                .clickable(enabled = state.currentConversationId != null && !state.workspaceChanging,
+                    onClickLabel = "更改当前对话的工作区", onClick = onOpenWorkspacePicker)
+                .padding(vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -381,14 +410,15 @@ private fun ModelMenuContent(
     }
     AgentMenuDivider()
     AgentMenuSection(text = "模型")
-    if (state.availableModels.isEmpty()) {
+    val choices = state.settings.chatModelChoices(state.availableModels)
+    if (choices.isEmpty()) {
         AgentMenuItem(
             title = if (state.modelsLoading) "正在获取模型…" else "没有可用模型",
             enabled = false,
             onClick = {},
         )
     } else {
-        state.availableModels.forEach { model ->
+        choices.forEach { model ->
             AgentMenuItem(
                 title = model,
                 selected = model == state.settings.model,

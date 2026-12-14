@@ -35,6 +35,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
@@ -50,7 +52,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import dev.pocketagent.BuildConfig
 import dev.pocketagent.data.AiSettings
-import dev.pocketagent.data.ModelServiceConnection
+import dev.pocketagent.data.allowsModel
+import dev.pocketagent.data.toSettings
 import dev.pocketagent.data.ModelServicePreset
 import dev.pocketagent.ui.theme.ThemePreference
 
@@ -58,48 +61,20 @@ import dev.pocketagent.ui.theme.ThemePreference
 @Composable
 fun SettingsScreen(
     state: AppUiState,
-    onSaveSettings: suspend (AiSettings) -> Boolean,
+    onEditProfile: suspend (String, String, AiSettings) -> Boolean,
+    onFetchModels: suspend (AiSettings) -> List<String>,
     onProfileSelected: (String) -> Unit,
-    onCreateProfile: (String, AiSettings) -> Unit,
+    onCreateProfile: suspend (String, AiSettings) -> Boolean,
     onDeleteProfile: (String) -> Unit,
     onThemePreferenceChanged: (ThemePreference) -> Unit,
     promptActions: PromptPresetActions,
     extensionActions: ExtensionActions,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
-    var baseUrl by rememberSaveable(state.activeProfileId, state.settings.baseUrl) {
-        mutableStateOf(state.settings.baseUrl)
-    }
-    var model by rememberSaveable(state.activeProfileId, state.settings.model) {
-        mutableStateOf(state.settings.model)
-    }
-    var apiKey by rememberSaveable(state.activeProfileId, state.settings.apiKey) {
-        mutableStateOf(state.settings.apiKey)
-    }
-    var contextWindow by rememberSaveable(state.activeProfileId, state.settings.contextWindow) {
-        mutableStateOf(state.settings.contextWindow)
-    }
-    var customEffortsEnabled by rememberSaveable(state.activeProfileId, state.settings.customReasoningEfforts) {
-        mutableStateOf(state.settings.customReasoningEfforts != null)
-    }
-    var selectedEfforts by rememberSaveable(state.activeProfileId, state.settings.customReasoningEfforts) {
-        mutableStateOf(ArrayList(state.settings.customReasoningEfforts ?: listOf("low", "medium", "high")))
-    }
-    var showEditProfile by rememberSaveable { mutableStateOf(false) }
+    var editProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     var showNewProfile by rememberSaveable { mutableStateOf(false) }
     var deleteProfileId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    if (showNewProfile) {
-        NewProfileDialog(
-            contextWindow = contextWindow,
-            onDismiss = { showNewProfile = false },
-            onCreate = { name, settings ->
-                showNewProfile = false
-                onCreateProfile(name, settings)
-            },
-        )
-    }
     deleteProfileId?.let { profileId ->
         val profile = state.modelProfiles.firstOrNull { it.id == profileId }
         AlertDialog(
@@ -115,7 +90,7 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         deleteProfileId = null
-                        showEditProfile = false
+                        editProfileId = null
                         onDeleteProfile(profileId)
                     },
                 ) {
@@ -133,119 +108,26 @@ fun SettingsScreen(
         )
     }
 
-    if (showEditProfile) {
-        ModalBottomSheet(
-            onDismissRequest = { showEditProfile = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("编辑模型配置", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            state.modelProfiles.firstOrNull { it.id == state.activeProfileId }?.name.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { showEditProfile = false }) {
-                        Icon(Icons.Outlined.Close, "关闭配置")
-                    }
-                }
-                ModelServiceFields(
-                    connection = ModelServiceConnection(baseUrl, model, apiKey),
-                    onChange = {
-                        baseUrl = it.baseUrl
-                        model = it.model
-                        apiKey = it.apiKey
-                    },
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("上下文窗口", style = MaterialTheme.typography.titleSmall)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(CONTEXT_WINDOW_OPTIONS) { option ->
-                            FilterChip(
-                                selected = contextWindow == option,
-                                onClick = { contextWindow = option },
-                                label = { Text(formatContextWindow(option)) },
-                            )
-                        }
-                    }
-                    Text(
-                        "$model · 思考 ${reasoningEffortLabel(state.settings.reasoningEffort)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("可选思考等级", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !customEffortsEnabled,
-                            onClick = { customEffortsEnabled = false }, label = { Text("自动识别") })
-                        FilterChip(selected = customEffortsEnabled,
-                            onClick = { customEffortsEnabled = true }, label = { Text("自定义组合") })
-                    }
-                    if (customEffortsEnabled) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(dev.pocketagent.agent.ReasoningEffortSupport.selectable(emptyList())) { effort ->
-                                FilterChip(selected = effort in selectedEfforts,
-                                    onClick = {
-                                        selectedEfforts = ArrayList(if (effort in selectedEfforts)
-                                            selectedEfforts - effort else selectedEfforts + effort)
-                                    }, label = { Text(reasoningEffortLabel(effort)) })
-                            }
-                        }
-                    }
-                    Text(
-                        if (customEffortsEnabled) "聊天菜单只显示勾选等级；不勾选则仅保留自动。适用于此配置内所有模型，请确认供应商支持。"
-                        else "优先使用供应商声明或已知模型规则；未知模型允许手动尝试。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Button(
-                    onClick = { scope.launch {
-                        val saved = onSaveSettings(
-                            AiSettings(
-                                baseUrl = baseUrl.trim(),
-                                model = model.trim(),
-                                apiKey = apiKey.trim(),
-                                contextWindow = contextWindow,
-                                workspacePath = state.workspacePath,
-                                reasoningEffort = dev.pocketagent.agent.ReasoningEffortSupport.retainSelection(
-                                    if (baseUrl.trim() == state.settings.baseUrl && model.trim() == state.settings.model)
-                                        state.settings.reasoningEffort else "auto",
-                                    state.modelReasoningEfforts[model.trim()].orEmpty(),
-                                    if (customEffortsEnabled) selectedEfforts else null),
-                                customReasoningEfforts = if (customEffortsEnabled) selectedEfforts.toList() else null,
-                            ),
-                        )
-                        if (saved) showEditProfile = false
-                    } },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    enabled = !state.modelSettingsSaving && ModelServiceConnection(baseUrl, model, apiKey).isComplete,
-                ) { Text(if (state.modelSettingsSaving) "正在保存…" else "保存并刷新模型") }
-                state.modelSettingsError?.let { error ->
-                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-                if (state.agentRunning) {
-                    Text("保存后下次任务生效，当前任务继续使用原配置。",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (state.modelProfiles.size > 1) {
-                    TextButton(
-                        onClick = { deleteProfileId = state.activeProfileId },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("删除此配置", color = MaterialTheme.colorScheme.error) }
-                }
-            }
+    val editing = state.modelProfiles.firstOrNull { it.id == editProfileId }
+    if (editing != null || showNewProfile) {
+        key(editing?.id) {
+            ModelProfileEditor(
+                initialName = editing?.name.orEmpty(),
+                initial = editing?.toSettings(state.workspacePath)
+                    ?: AiSettings(contextWindow = state.settings.contextWindow, workspacePath = state.workspacePath),
+                isNew = editing == null,
+                savedCatalog = state.availableModels.takeIf { editing?.id == state.activeProfileId }.orEmpty(),
+                saving = state.modelSettingsSaving,
+                saveError = state.modelSettingsError,
+                agentRunning = state.agentRunning,
+                fetchModels = onFetchModels,
+                onDismiss = { editProfileId = null; showNewProfile = false },
+                onSave = { name, settings ->
+                    if (editing != null) onEditProfile(editing.id, name, settings)
+                    else onCreateProfile(name, settings)
+                },
+                onDelete = editing?.id?.takeIf { state.modelProfiles.size > 1 }?.let { id -> { deleteProfileId = id } },
+            )
         }
     }
 
@@ -323,14 +205,8 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (selected) {
-                                    IconButton(onClick = {
-                                        baseUrl = state.settings.baseUrl
-                                        model = state.settings.model
-                                        apiKey = state.settings.apiKey
-                                        contextWindow = state.settings.contextWindow
-                                        showEditProfile = true
-                                    }) { Icon(Icons.Outlined.Edit, "编辑当前配置", Modifier.size(20.dp)) }
+                                IconButton(onClick = { editProfileId = profile.id }) {
+                                    Icon(Icons.Outlined.Edit, "编辑 ${profile.name}", Modifier.size(20.dp))
                                 }
                             }
                             if (index < state.modelProfiles.lastIndex) {
@@ -343,7 +219,7 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    "点选切换配置，点击编辑修改服务地址与密钥。",
+                    "点选切换配置，点击编辑可重命名或修改连接设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -391,54 +267,140 @@ private fun ThemeChoice(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NewProfileDialog(
-    contextWindow: Int,
+private fun ModelProfileEditor(
+    initialName: String,
+    initial: AiSettings,
+    isNew: Boolean,
+    savedCatalog: List<String>,
+    saving: Boolean,
+    saveError: String?,
+    agentRunning: Boolean,
+    fetchModels: suspend (AiSettings) -> List<String>,
     onDismiss: () -> Unit,
-    onCreate: (String, AiSettings) -> Unit,
+    onSave: suspend (String, AiSettings) -> Boolean,
+    onDelete: (() -> Unit)?,
 ) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var baseUrl by rememberSaveable { mutableStateOf("") }
-    var model by rememberSaveable { mutableStateOf("") }
-    var apiKey by rememberSaveable { mutableStateOf("") }
-    var nameEdited by rememberSaveable { mutableStateOf(false) }
-    val connection = ModelServiceConnection(baseUrl, model, apiKey)
-    AlertDialog(
+    val scope = rememberCoroutineScope()
+    val original = remember { initial }
+    var draft by remember { mutableStateOf(original) }
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var nameEdited by rememberSaveable { mutableStateOf(!isNew) }
+    var confirmOrigin by remember { mutableStateOf(false) }
+    var contextWindow by rememberSaveable { mutableStateOf(original.contextWindow) }
+    var customEffortsEnabled by rememberSaveable { mutableStateOf(original.customReasoningEfforts != null) }
+    var selectedEfforts by rememberSaveable {
+        mutableStateOf(ArrayList(original.customReasoningEfforts ?: listOf("low", "medium", "high")))
+    }
+    val updated = draft.copy(
+        contextWindow = contextWindow,
+        customReasoningEfforts = if (customEffortsEnabled) selectedEfforts.toList() else null,
+        reasoningEffort = if (draft.model == original.model && draft.baseUrl == original.baseUrl &&
+            draft.apiKey == original.apiKey) original.reasoningEffort else "auto",
+    )
+    val nameOnly = !isNew && updated == original && name.trim() != initialName
+    val canSave = name.isNotBlank() && (nameOnly || (updated.hasModelServiceAddress() &&
+        updated.apiKey.isNotBlank() && updated.allowsModel(updated.model)))
+    val save = { scope.launch { if (onSave(name.trim(), updated)) onDismiss() } }
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("新建模型配置") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ModelServiceFields(
-                    connection = connection,
-                    onChange = {
-                        baseUrl = it.baseUrl
-                        model = it.model
-                        apiKey = it.apiKey
-                    },
-                    onPresetSelected = {
-                        if (!nameEdited) name = if (it == ModelServicePreset.CUSTOM) "自定义服务" else it.label
-                    },
-                )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it; nameEdited = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("配置名称") },
-                    singleLine = true,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isNew) "新建模型配置" else "编辑模型配置", modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "关闭配置") }
+            }
+            OutlinedTextField(
+                value = name, onValueChange = { name = it; nameEdited = true },
+                modifier = Modifier.fillMaxWidth(), label = { Text("配置名称") }, singleLine = true,
+            )
+            ModelServiceFields(
+                draft = draft,
+                onChange = { draft = it },
+                saved = original.takeUnless { isNew },
+                savedCatalog = savedCatalog,
+                fetchModels = fetchModels,
+                onPresetSelected = { if (!nameEdited) name = if (it == ModelServicePreset.CUSTOM) "自定义服务" else it.label },
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("上下文窗口", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(CONTEXT_WINDOW_OPTIONS) { option ->
+                        FilterChip(
+                            selected = contextWindow == option,
+                            onClick = { contextWindow = option },
+                            label = { Text(formatContextWindow(option)) },
+                        )
+                    }
+                }
+                Text(
+                    "${draft.model} · 思考 ${reasoningEffortLabel(draft.reasoningEffort)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onCreate(name, AiSettings(baseUrl, model, apiKey, contextWindow)) },
-                enabled = name.isNotBlank() && connection.isComplete,
-            ) { Text("创建并切换") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("可选思考等级", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !customEffortsEnabled,
+                        onClick = { customEffortsEnabled = false }, label = { Text("自动识别") })
+                    FilterChip(selected = customEffortsEnabled,
+                        onClick = { customEffortsEnabled = true }, label = { Text("自定义组合") })
+                }
+                if (customEffortsEnabled) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(dev.pocketagent.agent.ReasoningEffortSupport.selectable(emptyList())) { effort ->
+                            FilterChip(selected = effort in selectedEfforts,
+                                onClick = {
+                                    selectedEfforts = ArrayList(if (effort in selectedEfforts)
+                                        selectedEfforts - effort else selectedEfforts + effort)
+                                }, label = { Text(reasoningEffortLabel(effort)) })
+                        }
+                    }
+                }
+                Text(
+                    if (customEffortsEnabled) "聊天菜单只显示勾选等级；不勾选则仅保留自动。适用于此配置内所有模型，请确认供应商支持。"
+                    else "优先使用供应商声明或已知模型规则；未知模型允许手动尝试。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(
+                onClick = { if (retainsKeyOnNewOrigin(original, updated)) confirmOrigin = true else save() },
+                modifier = Modifier.fillMaxWidth(), enabled = canSave && !saving,
+            ) { Text(if (saving) "正在保存…" else if (isNew) "创建并切换" else "保存") }
+            saveError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (agentRunning) {
+                Text("保存后下次任务生效，当前任务继续使用原配置。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            onDelete?.let {
+                TextButton(onClick = it, modifier = Modifier.fillMaxWidth()) {
+                    Text("删除此配置", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+    if (confirmOrigin) {
+        AlertDialog(
+            onDismissRequest = { confirmOrigin = false },
+            title = { Text("向新站点使用原 API Key？") },
+            text = { Text("保存后将使用原 API Key 访问 ${updated.baseUrl.trim()}。仅在信任该地址时继续。") },
+            confirmButton = {
+                TextButton(onClick = { confirmOrigin = false; save() }) { Text("确认保存") }
+            },
+            dismissButton = { TextButton(onClick = { confirmOrigin = false }) { Text("取消") } },
+        )
+    }
 }
 
 private val CONTEXT_WINDOW_OPTIONS = listOf(

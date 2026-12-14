@@ -2,6 +2,9 @@ package dev.pocketagent.ui
 
 import dev.pocketagent.agent.AgentChoice
 import dev.pocketagent.data.AiSettings
+import dev.pocketagent.data.ConversationModelSelection
+import dev.pocketagent.data.FileEntry
+import dev.pocketagent.data.ModelProfile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -133,6 +136,89 @@ class SessionStateRouterTest {
         assertEquals("2".repeat(100), router.snapshot(2)?.chat?.single()?.content)
     }
 
+    @Test fun switchingRestoresProviderModelEffortAndWorkspaceTogether() = runTest {
+        val a = ModelProfile("a", "A", "https://a.example", "a-default", "key-a", 128_000, "auto")
+        val b = ModelProfile("b", "B", "https://b.example", "b-default", "key-b", 128_000, "auto")
+        val router = SessionStateRouter(AppUiState(modelProfiles = listOf(a, b)))
+        router.show(session(1).copy(workspacePath = "/projects/a", workspaceReady = true,
+            conversationModel = ConversationModelSelection("a", "a-picked", "high")))
+        router.update { it.copy(activeFile = "main.kt", editorContent = "draft A", editorDirty = true,
+            currentDirectory = "src", files = listOf(FileEntry("src/main.kt", false, 6))) }
+        router.show(session(2).copy(workspacePath = "/projects/b", workspaceReady = true,
+            conversationModel = ConversationModelSelection("b", "b-picked", "low")))
+        assertEquals("b", router.value.activeProfileId)
+        assertEquals(AiSettings("https://b.example", "b-picked", "key-b", workspacePath = "/projects/b",
+            reasoningEffort = "low"), router.value.settings)
+        assertNull(router.value.activeFile)
+        assertTrue(router.value.files.isEmpty())
+        assertEquals(".", router.value.currentDirectory)
+        withContext(router.context(1) + Dispatchers.Default) {
+            assertEquals("/projects/a", router.value.workspacePath)
+            assertEquals("/projects/a", router.value.settings.workspacePath)
+            assertEquals("a-picked", router.value.settings.model)
+            router.update { it.copy(agentStatus = "continued in A") }
+        }
+        assertEquals("/projects/b", router.value.workspacePath)
+        router.show(session(1))
+        assertEquals("/projects/a", router.value.workspacePath)
+        assertEquals("a", router.value.activeProfileId)
+        assertEquals("a-picked", router.value.settings.model)
+        assertEquals("high", router.value.settings.reasoningEffort)
+        assertEquals("key-a", router.value.settings.apiKey)
+        assertEquals("main.kt", router.value.activeFile)
+        assertEquals("draft A", router.value.editorContent)
+        assertTrue(router.value.editorDirty)
+        assertEquals("continued in A", router.value.agentStatus)
+    }
+
+    @Test fun conversationWithoutBindingDoesNotBorrowTheOutgoingWorkspace() {
+        val router = SessionStateRouter(AppUiState(defaultWorkspacePath = "/default"))
+        router.show(session(1).copy(workspacePath = "/projects/a", workspaceReady = true))
+        router.show(session(2))
+        assertEquals("/default", router.value.workspacePath)
+        assertEquals("/default", router.value.settings.workspacePath)
+        assertFalse(router.value.workspaceReady)
+        router.show(session(1))
+        assertEquals("/projects/a", router.value.workspacePath)
+    }
+
+    @Test fun lateWorkspaceAndModelUpdatesStayWithTheirStartingConversation() = runTest {
+        val profile = ModelProfile("a", "A", "https://a.example", "default", "key-a", 128_000, "auto")
+        val router = SessionStateRouter(AppUiState(modelProfiles = listOf(profile)))
+        router.show(session(1).copy(workspacePath = "/old", workspaceChanging = true,
+            conversationModel = ConversationModelSelection("a", "first")))
+        router.show(session(2).copy(workspacePath = "/other", workspaceReady = true,
+            conversationModel = ConversationModelSelection("a", "second")))
+        withContext(router.context(1) + Dispatchers.Default) {
+            router.update { it.copy(workspacePath = "/new", workspaceReady = true, workspaceChanging = false,
+                settings = it.settings.copy(workspacePath = "/new", model = "first-updated")) }
+        }
+        assertEquals("/other", router.value.workspacePath)
+        assertEquals("second", router.value.settings.model)
+        router.show(session(1))
+        assertEquals("/new", router.value.workspacePath)
+        assertEquals("/new", router.value.settings.workspacePath)
+        assertEquals("first-updated", router.value.settings.model)
+        assertTrue(router.value.workspaceReady)
+        assertFalse(router.value.workspaceChanging)
+        assertEquals("default", router.value.modelProfiles.single().model)
+    }
+
+    @Test fun deletedProviderDisablesOnlyItsBoundConversationsWithoutFallingBackToAnotherKey() = runTest {
+        val a = ModelProfile("a", "A", "https://a.example", "a-model", "key-a", 128_000, "auto")
+        val b = ModelProfile("b", "B", "https://b.example", "b-model", "key-b", 128_000, "auto")
+        val router = SessionStateRouter(AppUiState(modelProfiles = listOf(a, b)))
+        router.show(session(1).copy(conversationModel = ConversationModelSelection("a", "a-model")))
+        router.show(session(2).copy(conversationModel = ConversationModelSelection("b", "b-model")))
+        withContext(router.context(1)) { router.update { it.copy(modelProfiles = listOf(a)) } }
+        assertEquals("b", router.value.activeProfileId)
+        assertEquals("b-model", router.value.settings.model)
+        assertTrue(router.value.settings.apiKey.isEmpty())
+        assertTrue(router.value.settings.baseUrl.isEmpty())
+        router.show(session(1))
+        assertEquals("key-a", router.value.settings.apiKey)
+    }
+
     @Test fun targetedStopClearsOnlyItsSessionAndRestoresCallerContext() = runTest {
         val router = SessionStateRouter(AppUiState())
         router.show(session(1).copy(agentRunning = true))
@@ -145,4 +231,24 @@ class SessionStateRouterTest {
         assertFalse(requireNotNull(router.snapshot(1)).agentRunning)
         assertTrue(requireNotNull(router.snapshot(1)).queuePaused)
     }
+    @Test fun aRestoredWorkspaceDoesNotReuseTheOldRuntimeOrFileList() {
+        val router = SessionStateRouter(AppUiState())
+        val old = session(1).copy(workspacePath = "/projects/old", workspaceReady = true,
+            currentDirectory = "src", files = listOf(FileEntry("old.txt", false, 0)),
+            activeFile = "old.txt", editorContent = "old contents")
+        router.show(old)
+        router.show(session(2).copy(workspacePath = "/projects/b", workspaceReady = true))
+        val restored = requireNotNull(router.snapshot(1)).restoreWorkspaceBinding("/projects/a", "/projects/old")
+        router.show(restored, restoreSnapshot = false)
+        assertEquals("/projects/a", router.value.workspacePath)
+        assertEquals("/projects/a", router.value.settings.workspacePath)
+        assertFalse(router.value.workspaceReady)
+        assertEquals(".", router.value.currentDirectory)
+        assertTrue(router.value.files.isEmpty())
+        assertNull(router.value.activeFile)
+        assertEquals("/projects/b", router.snapshot(2)?.workspacePath)
+        assertFalse(old.restoreWorkspaceBinding("/projects/old", "/projects/b").workspaceReady)
+        assertTrue(old.restoreWorkspaceBinding("/projects/old", "/projects/old").workspaceReady)
+    }
+
 }

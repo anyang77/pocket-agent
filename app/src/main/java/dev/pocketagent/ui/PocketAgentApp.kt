@@ -203,6 +203,7 @@ fun PocketAgentApp(viewModel: AppViewModel) {
         OnboardingScreen(
             state = state,
             onSaveSettings = viewModel::saveModelSettings,
+            onFetchModels = viewModel::fetchProfileModels,
             onPermissionsChanged = viewModel::savePermissions,
             onInstallRuntime = viewModel::installInternalRuntime,
             onRequestStorageAccess = requestStorageAccess,
@@ -229,6 +230,15 @@ fun PocketAgentApp(viewModel: AppViewModel) {
             onRefresh = viewModel::refreshSystemPermissions,
         )
         return
+    }
+
+    if (state.workspacePickerVisible) {
+        WorkspaceDirectoryPicker(
+            state = state,
+            onBrowse = viewModel::browseWorkspaceDirectory,
+            onChoose = viewModel::chooseWorkspaceDirectory,
+            onClose = viewModel::closeWorkspacePicker,
+        )
     }
 
     Scaffold(
@@ -350,6 +360,7 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                     viewModel::savePromptPreset, viewModel::selectPromptPreset, viewModel::deletePromptPreset,
                 ),
                 onSelectConversation = viewModel::selectConversation,
+                onOpenWorkspacePicker = viewModel::openWorkspacePicker,
                 onDeleteConversation = viewModel::deleteConversation,
                 onApprovePending = viewModel::approvePending,
                 onDenyPending = viewModel::denyPending,
@@ -367,32 +378,35 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                     .padding(innerPadding)
                     .consumeWindowInsets(innerPadding),
             )
-            AppTab.FILES -> FilesScreen(
-                state = state,
-                onRefresh = viewModel::refreshFiles,
-                onOpenFile = viewModel::openFile,
-                onOpenDirectory = viewModel::openDirectory,
-                onGoParent = viewModel::goToParentDirectory,
-                onCloseFile = viewModel::closeFile,
-                onEditorChange = viewModel::updateEditor,
-                onSave = viewModel::saveEditor,
-                onReopenEncoding = viewModel::reopenEditor,
-                onSaveEncoding = viewModel::saveEditorAs,
-                onDismissEncodingError = viewModel::dismissEditorEncodingError,
-                onRunScript = viewModel::runEditorFile,
-                onCloseScriptOutput = viewModel::closeScriptOutput,
-                onCreateEntry = viewModel::createWorkspaceEntry,
-                onRenameEntry = viewModel::renameWorkspaceEntry,
-                onDeleteEntry = viewModel::deleteWorkspaceEntry,
-                onOpenWorkspacePicker = viewModel::openWorkspacePicker,
-                onBrowseWorkspaceDirectory = viewModel::browseWorkspaceDirectory,
-                onChooseWorkspaceDirectory = viewModel::chooseWorkspaceDirectory,
-                onCloseWorkspacePicker = viewModel::closeWorkspacePicker,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding),
-            )
+            AppTab.FILES -> {
+                val editorState = state
+                FilesScreen(
+                    state = editorState,
+                    onRefresh = viewModel::refreshFiles,
+                    onOpenFile = viewModel::openFile,
+                    onOpenDirectory = viewModel::openDirectory,
+                    onGoParent = viewModel::goToParentDirectory,
+                    onCloseFile = viewModel::closeFile,
+                    onEditorChange = { text ->
+                        viewModel.updateEditorForConversation(editorState.currentConversationId, editorState.workspacePath,
+                            editorState.activeFile, editorState.editorRevision, text)
+                    },
+                    onSave = viewModel::saveEditor,
+                    onReopenEncoding = viewModel::reopenEditor,
+                    onSaveEncoding = viewModel::saveEditorAs,
+                    onDismissEncodingError = viewModel::dismissEditorEncodingError,
+                    onRunScript = viewModel::runEditorFile,
+                    onCloseScriptOutput = viewModel::closeScriptOutput,
+                    onCreateEntry = viewModel::createWorkspaceEntry,
+                    onRenameEntry = viewModel::renameWorkspaceEntry,
+                    onDeleteEntry = viewModel::deleteWorkspaceEntry,
+                    onOpenWorkspacePicker = viewModel::openWorkspacePicker,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding),
+                )
+            }
             AppTab.GIT -> GitScreen(
                 state = state,
                 onRefresh = viewModel::refreshGit,
@@ -434,7 +448,8 @@ fun PocketAgentApp(viewModel: AppViewModel) {
             )
             AppTab.SETTINGS -> SettingsScreen(
                 state = state,
-                onSaveSettings = viewModel::saveModelSettings,
+                onEditProfile = viewModel::editModelProfile,
+                onFetchModels = viewModel::fetchProfileModels,
                 onProfileSelected = viewModel::selectModelProfile,
                 onCreateProfile = viewModel::createModelProfile,
                 onDeleteProfile = viewModel::deleteModelProfile,

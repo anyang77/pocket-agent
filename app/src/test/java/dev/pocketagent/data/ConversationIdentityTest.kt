@@ -27,11 +27,14 @@ class ConversationIdentityTest {
         ids.forEach { assertEquals(it, UUID.fromString(it).toString()) }
     }
 
-    @Test fun modelAndInheritanceSurvivePersistenceWithoutCredentials() {
-        val original = conversation(1).copy(deepId = newConversationDeepId(), inheritedFromDeepId = newConversationDeepId())
+    @Test fun eachModelAndWorkspaceSurvivesPersistenceWithoutCredentials() {
+        val first = conversation(1).copy(deepId = newConversationDeepId(), inheritedFromDeepId = newConversationDeepId(),
+            workspacePath = "/sdcard/第一个 项目")
+        val second = conversation(2).copy(modelSelection = modelB, workspacePath = "/sdcard/second")
         val output = StringWriter()
-        ConversationJson.write(output, listOf(original))
-        assertEquals(original, ConversationJson.read(StringReader(output.toString())).single())
+        ConversationJson.write(output, listOf(first, second))
+        val restored = ConversationJson.read(StringReader(output.toString())).associateBy { it.id }
+        assertEquals(mapOf(1L to first, 2L to second), restored)
         assertFalse(output.toString().contains("api_key"))
         assertFalse(output.toString().contains("base_url"))
     }
@@ -41,6 +44,7 @@ class ConversationIdentityTest {
         val first = ConversationJson.read(StringReader(oldJson)).single()
         assertEquals(legacyConversationDeepId(7, 99), first.deepId)
         assertNull(first.modelSelection)
+        assertTrue(first.workspacePath.isEmpty())
         assertEquals(first.deepId, ConversationJson.read(StringReader(oldJson)).single().deepId)
         val output = StringWriter()
         ConversationJson.write(output, listOf(first))
@@ -68,14 +72,15 @@ class ConversationIdentityTest {
             AgentMessage("tool", "result", name = "run_command", toolCallId = "tool-1"),
             AgentMessage("assistant", "previous result"),
         )
-        val source = conversation(1).copy(agentMessages = history)
-        val target = conversation(2).copy(modelSelection = modelB)
+        val source = conversation(1).copy(agentMessages = history, workspacePath = "/source")
+        val target = conversation(2).copy(modelSelection = modelB, workspacePath = "/target")
         var nextId = 100L
         val fork = source.forkInto(target) { nextId++ }
         assertEquals(target.id, fork.id)
         assertEquals(target.deepId, fork.deepId)
         assertEquals(target.createdAt, fork.createdAt)
         assertEquals(modelB, fork.modelSelection)
+        assertEquals("/target", fork.workspacePath)
         assertEquals(source.deepId, fork.inheritedFromDeepId)
         assertEquals(history, fork.agentMessages)
         assertEquals(source.messages.single().content, fork.messages.single().content)

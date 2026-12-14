@@ -26,7 +26,7 @@ class AgentExtensions(
     private val stateLock = Any()
 
     suspend fun prepare(authorize: suspend (PermissionRequest) -> PermissionDecision) {
-        turnSkills = withContext(Dispatchers.IO) { skills.list().filter { it.enabled } }
+        turnSkills = withContext(Dispatchers.IO) { skills.list(workspace()).filter { it.enabled } }
         turnServers = repository.servers().filter { it.enabled }
         remoteTools.clear()
         coroutineScope {
@@ -95,7 +95,7 @@ class AgentExtensions(
             }
             "read_skill_resource" -> {
                 audit.append("skill", "读取技能资料", args.getString("path"), "started")
-                val content = skills.readResource(args.getString("id"), args.getString("path"))
+                val content = skills.readResource(args.getString("id"), args.getString("path"), workspace())
                 return ExtensionToolResult(content, preview = "读取技能资料 · ${args.getString("path")}")
             }
             "spawn_subagent" -> {

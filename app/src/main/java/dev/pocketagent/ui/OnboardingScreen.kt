@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -65,13 +67,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.pocketagent.agent.AgentPermissions
 import dev.pocketagent.data.AiSettings
-import dev.pocketagent.data.ModelServiceConnection
+import dev.pocketagent.data.allowsModel
 import kotlinx.coroutines.launch
 
 @Composable
 fun OnboardingScreen(
     state: AppUiState,
     onSaveSettings: suspend (AiSettings) -> Boolean,
+    onFetchModels: suspend (AiSettings) -> List<String>,
     onPermissionsChanged: (AgentPermissions) -> Unit,
     onInstallRuntime: () -> Unit,
     onRequestStorageAccess: () -> Unit,
@@ -80,20 +83,21 @@ fun OnboardingScreen(
     modifier: Modifier = Modifier,
 ) {
     var step by rememberSaveable { mutableIntStateOf(0) }
-    var baseUrl by rememberSaveable(state.settings.baseUrl) {
-        mutableStateOf(state.settings.baseUrl)
-    }
-    var model by rememberSaveable(state.settings.model) {
-        mutableStateOf(state.settings.model)
-    }
-    var apiKey by rememberSaveable(state.settings.apiKey) {
-        mutableStateOf(state.settings.apiKey)
-    }
-    var contextWindow by rememberSaveable(state.settings.contextWindow) {
-        mutableStateOf(state.settings.contextWindow)
-    }
+    var draft by remember(state.settings) { mutableStateOf(state.settings) }
+    var confirmOrigin by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val connection = ModelServiceConnection(baseUrl, model, apiKey)
+    val save = { scope.launch {
+        val saved = onSaveSettings(draft.copy(reasoningEffort = if (draft.model == state.settings.model &&
+            draft.baseUrl == state.settings.baseUrl && draft.apiKey == state.settings.apiKey) state.settings.reasoningEffort else "auto"))
+        if (saved) onFinish()
+    } }
+    if (confirmOrigin) {
+        AlertDialog(onDismissRequest = { confirmOrigin = false },
+            title = { Text("向新站点使用原 API Key？") },
+            text = { Text("仅在信任 ${draft.baseUrl.trim()} 时继续。") },
+            confirmButton = { TextButton(onClick = { confirmOrigin = false; save() }) { Text("确认保存") } },
+            dismissButton = { TextButton(onClick = { confirmOrigin = false }) { Text("取消") } })
+    }
     val scrollState = rememberScrollState()
 
     LaunchedEffect(step) {
@@ -129,15 +133,12 @@ fun OnboardingScreen(
                     )
                     1 -> EnvironmentSetup(state, onInstallRuntime)
                     else -> ModelSetup(
-                        connection = connection,
-                        onConnectionChange = {
-                            baseUrl = it.baseUrl
-                            model = it.model
-                            apiKey = it.apiKey
-                        },
+                        draft = draft,
+                        onDraftChange = { draft = it },
+                        saved = state.settings,
+                        savedCatalog = state.availableModels,
+                        fetchModels = onFetchModels,
                         saveError = state.modelSettingsError,
-                        contextWindow = contextWindow,
-                        onContextWindowChange = { contextWindow = it },
                     )
                 }
             }
@@ -148,7 +149,8 @@ fun OnboardingScreen(
                     0 -> (state.storageAccessGranted || state.capabilities.rootGranted) &&
                         state.notificationPermissionGranted
                     1 -> state.capabilities.internalTermuxReady
-                    else -> connection.isComplete && !state.modelSettingsSaving
+                    else -> draft.hasModelServiceAddress() && draft.apiKey.isNotBlank() &&
+                        draft.allowsModel(draft.model) && !state.modelSettingsSaving
                 },
                 modelSaving = state.modelSettingsSaving,
                 runtimeInstalling = state.internalRuntimeInstalling,
@@ -157,20 +159,7 @@ fun OnboardingScreen(
                     when (step) {
                         0 -> step = 1
                         1 -> step = 2
-                        else -> {
-                            scope.launch {
-                                val sameModel = baseUrl.trim() == state.settings.baseUrl &&
-                                    model.trim() == state.settings.model
-                                val saved = onSaveSettings(state.settings.copy(
-                                    baseUrl = baseUrl.trim(),
-                                    model = model.trim(),
-                                    apiKey = apiKey.trim(),
-                                    contextWindow = contextWindow,
-                                    reasoningEffort = if (sameModel) state.settings.reasoningEffort else "auto",
-                                ))
-                                if (saved) onFinish()
-                            }
-                        }
+                        else -> if (retainsKeyOnNewOrigin(state.settings, draft)) confirmOrigin = true else { save(); Unit }
                     }
                 },
                 onSkipModel = onFinish,
@@ -765,16 +754,17 @@ private fun ToolGroup(icon: ImageVector, title: String, tools: List<String>) {
 
 @Composable
 private fun ModelSetup(
-    connection: ModelServiceConnection,
-    onConnectionChange: (ModelServiceConnection) -> Unit,
+    draft: AiSettings,
+    onDraftChange: (AiSettings) -> Unit,
+    saved: AiSettings,
+    savedCatalog: List<String>,
+    fetchModels: suspend (AiSettings) -> List<String>,
     saveError: String?,
-    contextWindow: Int,
-    onContextWindowChange: (Int) -> Unit,
 ) {
     StepIntroduction(
         stepLabel = "第三步 · 模型服务",
         title = "模型服务",
-        description = "选择供应商后填写 API Key，或手动配置兼容 OpenAI 的服务。保存后自动获取模型列表。",
+        description = "选择供应商后填写 API Key，或手动配置兼容 OpenAI 的服务。获取模型列表后，勾选想使用的模型。",
     )
 
     Surface(
@@ -785,7 +775,8 @@ private fun ModelSetup(
         shape = RoundedCornerShape(18.dp),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            ModelServiceFields(connection = connection, onChange = onConnectionChange)
+            ModelServiceFields(draft = draft, onChange = onDraftChange, saved = saved,
+                savedCatalog = savedCatalog, fetchModels = fetchModels)
             saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }
@@ -794,7 +785,7 @@ private fun ModelSetup(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("上下文窗口", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(
-                formatContextWindow(contextWindow),
+                formatContextWindow(draft.contextWindow),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -802,9 +793,9 @@ private fun ModelSetup(
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(CONTEXT_WINDOW_OPTIONS) { option ->
                 AssistChip(
-                    onClick = { onContextWindowChange(option) },
+                    onClick = { onDraftChange(draft.copy(contextWindow = option)) },
                     label = { Text(formatContextWindow(option)) },
-                    leadingIcon = if (contextWindow == option) {
+                    leadingIcon = if (draft.contextWindow == option) {
                         {
                             Icon(
                                 Icons.Outlined.Check,
@@ -819,7 +810,7 @@ private fun ModelSetup(
             }
         }
         Text(
-            "上下文用到 ${contextWindow / 1_000}K 的 72% 时会自动压缩并继续。",
+            "上下文用到 ${draft.contextWindow / 1_000}K 的 72% 时会自动压缩并继续。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -15,13 +15,13 @@ class SkillRepository(private val context: Context, private val workspaceRoot: (
         directory.listFiles().orEmpty().filter { it.name.startsWith(".install-") }.forEach { it.deleteRecursively() }
     }
     private val prefs = context.getSharedPreferences("codemate_skills", Context.MODE_PRIVATE)
-    @Synchronized fun list(): List<SkillInfo> = buildList {
+    @Synchronized fun list(rootDirectory: File = workspaceRoot()): List<SkillInfo> = buildList {
         listOf("android-build", "termux-environment", "code-review").forEach { id ->
             val path = "skills/$id/SKILL.md"
             val text = context.assets.open(path).bufferedReader().use { it.readText() }
             add(parseSkill("builtin:$id", "内置", text, true))
         }
-        val project = workspaceRoot().canonicalFile
+        val project = rootDirectory.canonicalFile
         val roots = listOf(directory, File(project, ".agents/skills"), File(project, ".codemate/skills"))
         roots.forEach { root ->
             root.listFiles().orEmpty().filterNot { it.name.startsWith(".") }.sortedBy { it.name }.take(100).forEach { folder ->
@@ -79,8 +79,8 @@ class SkillRepository(private val context: Context, private val workspaceRoot: (
         } finally { stage.deleteRecursively() }
     }
 
-    fun readResource(id: String, path: String): String {
-        val skill = list().firstOrNull { it.id == id && it.enabled } ?: error("技能不存在或已停用")
+    fun readResource(id: String, path: String, rootDirectory: File = workspaceRoot()): String {
+        val skill = list(rootDirectory).firstOrNull { it.id == id && it.enabled } ?: error("技能不存在或已停用")
         require(!skill.builtIn) { "该技能没有附加文件" }
         val root = File(skill.path).parentFile!!.canonicalFile
         val file = File(root, path).canonicalFile

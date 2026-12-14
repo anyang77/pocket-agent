@@ -1,5 +1,9 @@
 package dev.pocketagent.ui
 
+import dev.pocketagent.data.allowsModel
+import dev.pocketagent.data.normalizeEnabledModels
+import dev.pocketagent.data.preferredModel
+import dev.pocketagent.data.toSettings
 import android.net.Uri
 import dev.pocketagent.data.ChatAttachment
 import dev.pocketagent.data.ChatAttachmentStore
@@ -98,7 +102,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         rootDetector = rootDetector,
         internalRuntime = internalRuntime,
     )
-    private val workspace = WorkspaceRepository(
+    private val defaultWorkspace = WorkspaceRepository(
         context = application,
         rootDetector = rootDetector,
         commandRunner = commandRunner,
@@ -107,7 +111,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val terminalManager = TerminalSessionManager(
         context = application,
         runtime = internalRuntime,
-        workspace = { workspace.root },
+        workspace = {
+            val visible = state.value
+            visible.currentConversationId?.takeIf { visible.workspaceReady && !visible.workspaceChanging }
+                ?.let { id -> runtimes[id]?.workspace?.root?.let { id to it } }
+        },
         auditLog = auditLog,
     )
     private val systemAccess = SystemAccessRepository(
@@ -115,9 +123,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         commandRunner = commandRunner,
         useRoot = { autoUseRoot },
     )
-    private val gitRepository = GitRepository(
+    private val defaultGitRepository = GitRepository(
         application,
-        workspace,
+        defaultWorkspace,
         commandRunner,
         internalRuntime.home,
     )
@@ -159,11 +167,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val agentExtensions = AgentExtensions(extensionRepository, skillRepository, subagentManager,
         internalRuntime, { workspace.root }, auditLog)
     private inner class ConversationRuntime(val id: Long) {
-        // Share installed runtime files, not process/cancellation handles.
+        // A hidden conversation keeps using the workspace it started with. Switching the
+        // visible conversation must not redirect its running tools into another project.
         val runtime = TermuxRuntime(getApplication())
         val runner = CommandRunner(rootDetector, runtime)
+        val workspace = WorkspaceRepository(appContext, rootDetector, runner) { autoUseRoot }
         val system = SystemAccessRepository(appContext, runner, useRoot = { autoUseRoot })
+        val git = GitRepository(appContext, workspace, commandRunner, internalRuntime.home)
         val client = AiClient()
+        var gitDiffJob: Job? = null
+        var gitDetailJob: Job? = null
+        val fileMutations = java.util.concurrent.atomic.AtomicInteger()
+        val gitDiffRevision = AtomicLong()
+        val gitDetailRevision = AtomicLong()
+
         val children = SubagentManager(viewModelScope, extensionRepository::settings) { childClient, prompt, settings, onEvent ->
             val childRunner = CommandRunner(rootDetector, TermuxRuntime(getApplication()))
             AgentEngine(workspace, childRunner, system, permissions = { permissionSettingsRepository.load() },
@@ -176,7 +193,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runtime, { workspace.root }, auditLog)
         val engine = AgentEngine(workspace, runner, system, rootAvailable = { autoUseRoot },
             aiClient = client, auditLog = auditLog, extensions = extensions,
-            commandAuth = gitRepository::commandAuth, toolScheduler = workspaceToolScheduler,
+            commandAuth = git::commandAuth, toolScheduler = workspaceToolScheduler,
             customPrompt = settingsRepository::loadCustomPrompt)
         var job: Job? = null
         var assistantId: Long? = null
@@ -200,7 +217,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             extensions.close()
             job?.cancel()
         }
-        fun close() { cancel(); observers.forEach { it.cancel() } }
+        fun close() {
+            cancel()
+            gitDiffJob?.cancel()
+            gitDetailJob?.cancel()
+            observers.forEach { it.cancel() }
+        }
     }
 
     private val runtimes = java.util.concurrent.ConcurrentHashMap<Long, ConversationRuntime>()
@@ -210,6 +232,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun runtimeFor(id: Long): ConversationRuntime = runtimes.getOrPut(id) { ConversationRuntime(id) }
     private val selectedRuntime: ConversationRuntime?
         get() = _state.value.currentConversationId?.let(runtimes::get)
+    // Read through the coroutine-bound session, not the currently visible session.
+    private val workspace: WorkspaceRepository get() = selectedRuntime?.workspace ?: defaultWorkspace
+    private val gitRepository: GitRepository get() = selectedRuntime?.git ?: defaultGitRepository
+
+    private fun launchInConversation(
+        dispatcher: kotlin.coroutines.CoroutineContext = kotlin.coroutines.EmptyCoroutineContext,
+        block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit,
+    ): Job = viewModelScope.launch(
+        dispatcher + (_state.value.currentConversationId?.let(_state::context) ?: kotlin.coroutines.EmptyCoroutineContext),
+        block = block,
+    )
+
+    private fun launchWorkspaceMutation(block: suspend () -> Unit) {
+        val runtime = selectedRuntime ?: return
+        runtime.fileMutations.incrementAndGet()
+        launchInConversation(Dispatchers.IO) { block() }.invokeOnCompletion { runtime.fileMutations.decrementAndGet() }
+    }
+
+    private fun requireWorkspaceReady(): Boolean {
+        val current = _state.value
+        if (current.workspaceReady && !current.workspaceChanging) return true
+        _state.update { it.copy(notice = current.workspaceError ?: "正在准备当前对话的工作区，请稍候") }
+        return false
+    }
     private var activeAssistantId: Long?
         get() = selectedRuntime?.assistantId
         set(value) { selectedRuntime?.assistantId = value }
@@ -225,10 +271,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var modelsJob: Job? = null
     private val modelsRevision = AtomicLong()
     private val modelSettingsMutex = Mutex()
-    private var gitDiffJob: Job? = null
-    private var gitDetailJob: Job? = null
-    private val gitDiffRevision = AtomicLong()
-    private val gitDetailRevision = AtomicLong()
     private var githubLoginJob: Job? = null
     private val githubAuthClient = GitHubDeviceAuthClient()
     private val nextId = AtomicLong(1)
@@ -236,9 +278,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val conversationCache = linkedMapOf<Long, StoredConversation>()
     private var currentConversation: StoredConversation? = null
     private var settingsLoaded = false
-    @Volatile
-    private var workspaceNeedsConfiguration = true
-    private val workspaceConfigurationMutex = Mutex()
 
     private val _state = SessionStateRouter(
         AppUiState(
@@ -252,8 +291,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ),
             storageAccessGranted = hasStorageAccess(),
             notificationPermissionGranted = hasNotificationPermission(),
-            gitAccounts = gitRepository.accounts(),
-            activeGitAccountId = gitRepository.activeGithubAccount()?.id,
+            gitAccounts = defaultGitRepository.accounts(),
+            activeGitAccountId = defaultGitRepository.activeGithubAccount()?.id,
             githubOAuthClientConfigured = githubOAuthClientId().isNotBlank(),
             managedRepositories = managedRepositoryStore.load(),
             extensionSettings = extensionRepository.settings(),
@@ -310,10 +349,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val settings = loaded.settings
             conversationCache.clear()
+            val legacyWorkspace = settings.workspacePath.ifBlank { defaultWorkspace.defaultRoot.path }
             // Bind all legacy sessions now, so changing A cannot alter an unvisited B.
             val legacyModel = ConversationModelSelection(loaded.activeProfileId, settings.model, settings.reasoningEffort)
-            loaded.conversations.forEach { conversationCache[it.id] =
-                if (it.modelSelection == null) it.copy(modelSelection = legacyModel) else it }
+            loaded.conversations.forEach { stored ->
+                conversationCache[stored.id] = stored.copy(
+                    modelSelection = stored.modelSelection ?: legacyModel,
+                    workspacePath = stored.workspacePath.ifBlank { legacyWorkspace },
+                )
+            }
             nextConversationId.set(
                 (conversationCache.keys.maxOrNull() ?: 0L) + 1,
             )
@@ -328,12 +372,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     activeProfileId = loaded.activeProfileId,
                     permissions = loaded.permissions,
                     conversations = conversationSummaries(),
-                    workspacePath = workspace.displayRoot,
-                    defaultWorkspacePath = "/sdcard",
+                    workspacePath = legacyWorkspace,
+                    defaultWorkspacePath = defaultWorkspace.defaultRoot.path,
                 )
             }
             settingsLoaded = true
-            retryWorkspaceConfiguration()
             auditLog.append(
                 "permission",
                 "加载权限",
@@ -349,8 +392,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 newConversation()
             }
+            if (loaded.conversations.any { it.modelSelection == null || it.workspacePath.isBlank() }) {
+                saveConversationCache()
+            }
             if (_state.value.welcomeAccepted) {
-                if (settings.apiKey.isNotBlank()) refreshModels()
                 installInternalRuntime()
                 refreshRootAccess()
             }
@@ -576,9 +621,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(mentionFiles = emptyList(), mentionFilesLoading = false) }
             return
         }
+        if (!requireWorkspaceReady()) return
         val root = workspace.root.path
         _state.update { it.copy(mentionFilesLoading = true) }
-        mentionSearchJob = viewModelScope.launch {
+        mentionSearchJob = launchInConversation {
             delay(180)
             try {
                 val results = workspace.searchMentionFiles(query)
@@ -622,6 +668,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addAgentFile(path: String) {
+        if (!requireWorkspaceReady()) return
         val current = _state.value
         if (current.agentAttachmentsLoading) return
         if (current.agentAttachments.any { it.sourcePath == path }) return
@@ -705,6 +752,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         if (current.agentRunning || current.queuePaused) return
         val next = current.queuedPrompts.firstOrNull() ?: return
+        if (!requireWorkspaceReady()) return
         if (current.settings.apiKey.isBlank()) {
             _state.update { it.copy(queuePaused = true, notice = "请先在设置里填写 API Key") }; return
         }
@@ -731,13 +779,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             messages = listOf(welcome.toStoredMessage()),
             deepId = newConversationDeepId(),
             modelSelection = selectedConversationModel(),
+            workspacePath = _state.value.workspacePath.ifBlank { workspace.displayRoot },
         )
         conversationCache[id] = conversation
         currentConversation = conversation
         currentConversationRepository.save(id)
         modelsRevision.incrementAndGet()
         modelsJob?.cancel()
-        _state.show(AppUiState(currentConversationId = id, chat = listOf(welcome), conversationModel = conversation.modelSelection))
+        _state.show(AppUiState(currentConversationId = id, chat = listOf(welcome),
+            conversationModel = conversation.modelSelection, workspacePath = conversation.workspacePath))
+        runtimeFor(id)
+        activateConversationWorkspace()
         _state.publish { it.copy(conversations = conversationSummaries()) }
         saveConversationCache()
         refreshModels()
@@ -753,8 +805,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteConversation(id: Long) {
-        if (runtimes[id]?.job != null) {
-            _state.update { it.copy(notice = "不能删除正在执行的对话") }
+        val target = _state.snapshot(id)
+        val runtime = runtimes[id]
+        if (runtime?.job != null || (runtime?.fileMutations?.get() ?: 0) != 0 ||
+            target?.let { it.workspaceChanging || it.editorBusy || it.editorDirty ||
+                it.gitLoading || it.scriptRunning || it.terminalRunning } == true) {
+            _state.update { it.copy(notice = "请先保存编辑内容并等待此对话的任务结束，再删除对话") }
             return
         }
         if (_state.value.currentConversationId == id) {
@@ -762,6 +818,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(currentConversationId = null) }
         }
         runtimes.remove(id)?.close()
+        terminalManager.closeConversation(id)
         _state.remove(id)
         composerStore.delete(id)
         conversationCache.remove(id)
@@ -769,9 +826,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             currentConversation = null
             val next = conversationCache.values.maxByOrNull { it.updatedAt }
             if (next != null) loadConversation(next) else newConversation()
-        } else {
-            _state.update { it.copy(conversations = conversationSummaries()) }
         }
+        _state.publish { it.copy(conversations = conversationSummaries()) }
         saveConversationCache()
         auditLog.append("conversation", "删除对话", "id=$id")
     }
@@ -792,13 +848,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         modelsRevision.incrementAndGet()
         modelsJob?.cancel()
         val bound = conversation.modelSelection ?: selectedConversationModel()
-        val conversation = conversation.copy(modelSelection = bound)
+        val boundWorkspace = conversation.workspacePath.ifBlank { defaultWorkspace.defaultRoot.path }
+        val conversation = conversation.copy(modelSelection = bound, workspacePath = boundWorkspace)
         conversationCache[conversation.id] = conversation
         currentConversation = conversation
         currentConversationRepository.save(conversation.id)
         _state.snapshot(conversation.id)?.let {
-            _state.show(it)
-            _state.update { current -> current.copy(availableModels = emptyList(), modelReasoningEfforts = emptyMap(), modelsLoading = false) }
+            val configuredWorkspace = runtimes[conversation.id]?.workspace?.displayRoot
+            _state.show(it.restoreWorkspaceBinding(boundWorkspace, configuredWorkspace)
+                .copy(conversationModel = bound, modelsLoading = false), restoreSnapshot = false)
+            activateConversationWorkspace()
             refreshModels()
             return
         }
@@ -848,12 +907,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val composer = composerStore.load(conversation.id)
         nextId.updateAndGet { maxOf(it, (composer.queue.maxOfOrNull { item -> item.id } ?: 0L) + 1) }
         _state.show(AppUiState(currentConversationId = conversation.id, chat = chat, conversationModel = bound,
+            workspacePath = boundWorkspace,
             agentInputDraft = composer.text, agentAttachments = composer.attachments,
             queuedPrompts = composer.queue, queuePaused = composer.queue.isNotEmpty()))
         val engine = runtimeFor(conversation.id).engine
         if (conversation.agentMessages.isNotEmpty()) engine.loadConversation(conversation.agentMessages)
         else engine.loadHistory(history)
 
+        activateConversationWorkspace()
         refreshModels()
         auditLog.append(
             "conversation",
@@ -896,6 +957,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             messages = chat.map { it.toStoredMessage() },
             agentMessages = history ?: runtimes[id]?.engine?.snapshotHistory() ?: conversation.agentMessages,
             modelSelection = session.conversationModel ?: conversation.modelSelection,
+            workspacePath = session.workspacePath.ifBlank { conversation.workspacePath },
         )
         conversationCache[updated.id] = updated
         if (state.value.currentConversationId == id) currentConversation = updated
@@ -951,6 +1013,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     messageCount = conversation.messages.size,
                     preview = preview,
                     deepId = conversation.deepId,
+                    workspacePath = conversation.workspacePath,
                 )
             }
 
@@ -1048,26 +1111,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun retryWorkspaceConfiguration() {
-        if (!_state.value.welcomeAccepted) return
-        if (!settingsLoaded || !workspaceNeedsConfiguration) return
-        if (!_state.value.storageAccessGranted && !autoUseRoot) return
-        viewModelScope.launch {
-            workspaceConfigurationMutex.withLock {
-                if (!workspaceNeedsConfiguration) return@withLock
-                runCatching {
-                    workspace.configure(_state.value.settings.workspacePath)
-                    workspace.ensureWorkspace()
-                }.onSuccess {
-                    workspaceNeedsConfiguration = false
-                    _state.update { it.copy(workspacePath = workspace.displayRoot) }
-                    refreshFiles()
-                }.onFailure { error ->
-                    if (error is CancellationException) throw error
-                    auditLog.append("workspace", "工作区初始化失败", error.message.orEmpty())
-                    _state.update { it.copy(notice = error.message ?: "无法打开工作区") }
-                }
+    private fun retryWorkspaceConfiguration() = activateConversationWorkspace()
+
+    private fun activateConversationWorkspace() {
+        val current = _state.value
+        val id = current.currentConversationId ?: return
+        val runtime = runtimeFor(id)
+        if (current.workspaceReady) {
+            if (state.value.currentConversationId == id) refreshExtensions()
+            refreshFiles()
+            if (current.tab == AppTab.GIT) refreshGit()
+            return
+        }
+        if (current.workspaceChanging || !settingsLoaded || !current.welcomeAccepted) return
+        if (!current.storageAccessGranted && !autoUseRoot) return
+        _state.update { it.copy(workspaceChanging = true, workspaceError = null) }
+        launchInConversation {
+            try {
+                runtime.workspace.configure(current.workspacePath, create = false)
+                _state.update { it.copy(workspaceReady = true, workspaceError = null) }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                val message = "无法打开此对话的工作区 ${current.workspacePath}：${error.message.orEmpty()}。请在文件页重新选择。"
+                auditLog.append("workspace", "工作区初始化失败", message)
+                _state.update { it.copy(workspaceReady = false, workspaceError = message, notice = message) }
+            } finally {
+                _state.update { it.copy(workspaceChanging = false) }
             }
+            refreshFiles()
+            if (_state.value.tab == AppTab.GIT) refreshGit()
+            if (state.value.currentConversationId == id && _state.value.workspaceReady) refreshExtensions()
         }
     }
 
@@ -1130,17 +1203,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             _state.value.activeProfileId, settings, _state.value.settings)) return@withLock
                     val models = infos.map { it.id }.distinct()
                     val efforts = infos.associate { it.id to it.reasoningEfforts }
-                    val preferred = settings.model
-                    val updated = settings.copy(model = preferred, reasoningEffort =
-                        dev.pocketagent.agent.ReasoningEffortSupport.retainSelection(settings.reasoningEffort, efforts[preferred].orEmpty(), settings.customReasoningEfforts))
-                    val profiles = withContext(Dispatchers.IO) {
-                        if (updated != settings) settingsRepository.save(updated, requested.activeProfileId)
-                        settingsRepository.loadProfiles()
-                    }
                     _state.update { current ->
                         if (!modelCatalogRequestMatches(revision, modelsRevision.get(), requested.activeProfileId,
                                 current.activeProfileId, settings, current.settings)) current
-                        else current.copy(settings = updated, modelProfiles = profiles, availableModels = models,
+                        else current.copy(availableModels = models,
                             modelReasoningEfforts = efforts, modelsError = if (models.isEmpty()) "服务商没有返回可用模型" else null)
                     }
                 }
@@ -1153,42 +1219,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun saveModelSettings(settings: AiSettings): Boolean {
+    suspend fun fetchProfileModels(settings: AiSettings): List<String> =
+        aiClient.listModels(settings).map { it.id }
+
+    suspend fun saveModelSettings(settings: AiSettings): Boolean =
+        saveModelSettings(settings, _state.value.activeProfileId, name = null)
+
+    suspend fun editModelProfile(profileId: String, name: String, settings: AiSettings): Boolean =
+        saveModelSettings(settings, profileId, name)
+
+    private suspend fun saveModelSettings(settings: AiSettings, profileId: String, name: String?): Boolean {
         if (_state.value.modelSettingsSaving) return false
-        val profileId = _state.value.activeProfileId
-        // Persist in the ViewModel scope so navigating away cannot cancel an accepted save.
-        return viewModelScope.async(_state.value.currentConversationId?.let(_state::context) ?: kotlin.coroutines.EmptyCoroutineContext) { persistModelSettings(settings, profileId) }.await()
+        // Save to the profile being edited, not whichever profile is currently selected.
+        return viewModelScope.async(_state.value.currentConversationId?.let(_state::context) ?: kotlin.coroutines.EmptyCoroutineContext) {
+            persistModelSettings(settings, profileId, name)
+        }.await()
     }
 
     private fun requireModelServiceSettings(settings: AiSettings) {
-        require(settings.baseUrl.isNotBlank()) { "服务地址不能为空" }
-        require(settings.baseUrl.trim().let { it.startsWith("https://") || it.startsWith("http://") }) {
-            "服务地址需要以 https:// 或 http:// 开头"
-        }
+        require(settings.hasModelServiceAddress()) { "请输入有效的 HTTP 或 HTTPS 服务地址" }
         require(settings.apiKey.isNotBlank()) { "API 密钥不能为空" }
-        require(settings.model.isNotBlank()) { "模型 ID 不能为空" }
+        require(settings.allowsModel(settings.model)) { "请至少选择一个模型并设为默认" }
     }
 
-    private suspend fun persistModelSettings(settings: AiSettings, profileId: String): Boolean {
+    private suspend fun persistModelSettings(settings: AiSettings, profileId: String, name: String?): Boolean {
         _state.update { it.copy(modelSettingsSaving = true, modelSettingsError = null) }
         return try {
-            requireModelServiceSettings(settings)
-            modelSettingsMutex.withLock {
+            val reload = modelSettingsMutex.withLock {
+                val enabled = settings.enabledModels?.let(::normalizeEnabledModels)
                 val updated = settings.copy(baseUrl = settings.baseUrl.trim(), apiKey = settings.apiKey.trim(),
-                    model = settings.model.trim(), workspacePath = _state.value.workspacePath)
+                    model = preferredModel(settings.model.trim(), enabled), enabledModels = enabled,
+                    workspacePath = _state.value.workspacePath)
+                val before = _state.value
                 val profiles = withContext(Dispatchers.IO) {
-                    settingsRepository.save(updated, profileId)
+                    val original = settingsRepository.loadProfiles().firstOrNull { it.id == profileId }
+                        ?: error("模型配置不存在，请重新打开设置")
+                    if (name == null || updated != original.toSettings(before.workspacePath)) requireModelServiceSettings(updated)
+                    settingsRepository.save(updated, profileId, name)
                     settingsRepository.loadProfiles()
                 }
-                _state.update { current ->
-                    if (current.activeProfileId != profileId) current.copy(modelProfiles = profiles)
-                    else current.copy(settings = updated, modelProfiles = profiles, availableModels = emptyList(),
-                        modelReasoningEfforts = emptyMap(), modelsError = null,
-                        notice = if (current.agentRunning) "配置已保存，下次任务生效" else "模型配置已保存")
+                // Keep the current conversation's selection if it is still enabled
+                // and the profile's configured default was not edited.
+                val oldProfile = before.modelProfiles.firstOrNull { it.id == profileId }
+                val connectionChanged = before.settings.baseUrl != updated.baseUrl || before.settings.apiKey != updated.apiKey
+                val keepSelection = name != null && oldProfile?.model == updated.model &&
+                    updated.allowsModel(before.settings.model)
+                val effective = when {
+                    name != null && oldProfile?.toSettings(before.workspacePath) == updated -> before.settings
+                    keepSelection -> updated.copy(model = before.settings.model,
+                        reasoningEffort = dev.pocketagent.agent.ReasoningEffortSupport.retainSelection(
+                            before.settings.reasoningEffort, before.modelReasoningEfforts[before.settings.model].orEmpty(),
+                            updated.customReasoningEfforts))
+                    else -> updated
                 }
+                _state.update { current ->
+                    val notice = if (current.agentRunning) "配置已保存，下次任务生效" else "模型配置已保存"
+                    if (current.activeProfileId != profileId) current.copy(modelProfiles = profiles, notice = notice)
+                    else current.copy(settings = effective, modelProfiles = profiles,
+                        availableModels = if (connectionChanged) emptyList() else current.availableModels,
+                        modelReasoningEfforts = if (connectionChanged) emptyMap() else current.modelReasoningEfforts,
+                        modelsError = if (connectionChanged) null else current.modelsError, notice = notice)
+                }
+                if (_state.value.activeProfileId == profileId && before.settings != effective) rememberConversationModel()
+                _state.value.activeProfileId == profileId && (connectionChanged ||
+                    (before.modelsLoading && before.settings != effective))
             }
-            rememberConversationModel()
-            refreshModels()
+            if (reload) refreshModels()
             true
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
@@ -1204,12 +1300,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 modelSettingsMutex.withLock {
                     if (_state.value.activeProfileId != profileId) return@withLock
-                    val updated = transform(_state.value.settings)
-                    val profiles = withContext(Dispatchers.IO) {
-                        settingsRepository.save(updated, profileId)
-                        settingsRepository.loadProfiles()
-                    }
-                    _state.update { if (it.activeProfileId != profileId) it else it.copy(settings = updated, modelProfiles = profiles) }
+                    val current = _state.value.settings
+                    val updated = transform(current)
+                    if (updated == current) return@withLock
+                    _state.update { if (it.activeProfileId != profileId) it else it.copy(settings = updated) }
                     rememberConversationModel()
                 }
             } catch (error: CancellationException) { throw error }
@@ -1218,6 +1312,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectModel(model: String) = updateSelectedModel { settings ->
+        if (!settings.allowsModel(model)) return@updateSelectedModel settings
         val supported = _state.value.modelReasoningEfforts[model].orEmpty()
         settings.copy(model = model, reasoningEffort =
             dev.pocketagent.agent.ReasoningEffortSupport.retainSelection(settings.reasoningEffort, supported, settings.customReasoningEfforts))
@@ -1229,50 +1324,68 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         else settings.copy(reasoningEffort = effort)
     }
 
-    private fun mutateModelProfiles(notice: String? = null, selectActive: Boolean = false, action: () -> Unit) {
-        val sessionContext = _state.value.currentConversationId?.let(_state::context) ?: kotlin.coroutines.EmptyCoroutineContext
-        viewModelScope.launch(sessionContext) {
-            try {
-                modelSettingsMutex.withLock {
-                    val selected = selectedConversationModel()
-                    val (profiles, activeId) = withContext(Dispatchers.IO) {
-                        action()
-                        settingsRepository.loadProfiles() to settingsRepository.activeProfileId()
-                    }
-                    _state.update { current ->
-                        // Rename/delete metadata is global; it must not pick the last
-                        // profile or model another conversation happened to select.
-                        val retained = if (selectActive) null else selected.resolve(profiles, current.workspacePath)
-                        val profile = profiles.first { it.id == activeId }
-                        current.copy(settings = retained ?: profile.toSettings(current.workspacePath), modelProfiles = profiles,
-                            activeProfileId = if (retained != null) selected.profileId else activeId,
-                            availableModels = emptyList(), modelReasoningEfforts = emptyMap(),
-                            modelsError = null, modelSettingsError = null, notice = notice)
-                    }
-                    rememberConversationModel()
+    private suspend fun applyModelProfileMutation(notice: String?, selectActive: Boolean, action: () -> Unit) {
+        modelSettingsMutex.withLock {
+            val (profiles, activeId) = withContext(Dispatchers.IO) {
+                action()
+                settingsRepository.loadProfiles() to settingsRepository.activeProfileId()
+            }
+            _state.update { current ->
+                if (!selectActive && current.currentConversationId != null) {
+                    // A deleted profile leaves its conversations unconfigured; never use another key.
+                    current.copy(modelProfiles = profiles, notice = notice)
+                } else {
+                    val profile = profiles.first { it.id == activeId }
+                    current.copy(settings = profile.toSettings(current.workspacePath), modelProfiles = profiles,
+                        activeProfileId = activeId, availableModels = emptyList(), modelReasoningEfforts = emptyMap(),
+                        modelsError = null, modelSettingsError = null, notice = notice)
                 }
-                refreshModels()
+            }
+            if (selectActive) rememberConversationModel()
+        }
+        refreshModels()
+    }
+
+    fun selectModelProfile(profileId: String) {
+        if (_state.value.activeProfileId == profileId) return
+        val profile = _state.value.modelProfiles.firstOrNull { it.id == profileId } ?: return
+        _state.update { current ->
+            current.copy(activeProfileId = profileId, settings = profile.toSettings(current.workspacePath),
+                availableModels = emptyList(), modelReasoningEfforts = emptyMap(), modelsError = null,
+                modelsLoading = false, modelSettingsError = null)
+        }
+        rememberConversationModel()
+        refreshModels()
+    }
+
+    suspend fun createModelProfile(name: String, settings: AiSettings): Boolean {
+        if (_state.value.modelSettingsSaving) return false
+        val context = _state.value.currentConversationId?.let(_state::context) ?: kotlin.coroutines.EmptyCoroutineContext
+        return viewModelScope.async(context) {
+            _state.update { it.copy(modelSettingsSaving = true, modelSettingsError = null) }
+            try {
+                applyModelProfileMutation("已创建模型配置 ${name.trim()}", selectActive = true) {
+                    requireModelServiceSettings(settings)
+                    settingsRepository.createProfile(name, settings)
+                }
+                true
             } catch (error: CancellationException) { throw error }
-            catch (error: Exception) { _state.update { it.copy(notice = error.message ?: "无法修改模型配置") } }
+            catch (error: Exception) {
+                _state.update { it.copy(modelSettingsError = error.message ?: "模型配置创建失败，请重试") }
+                false
+            } finally { _state.update { it.copy(modelSettingsSaving = false) } }
+        }.await()
+    }
+
+    fun deleteModelProfile(profileId: String) {
+        launchInConversation {
+            try {
+                applyModelProfileMutation("模型配置已删除", selectActive = false) {
+                    settingsRepository.deleteProfile(profileId)
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) { _state.update { it.copy(notice = error.message ?: "无法删除模型配置") } }
         }
-    }
-
-    fun selectModelProfile(profileId: String) = mutateModelProfiles(selectActive = true) {
-        settingsRepository.setActiveProfile(profileId)
-    }
-
-    fun createModelProfile(name: String, settings: AiSettings) =
-        mutateModelProfiles("已创建模型配置 ${name.trim()}", selectActive = true) {
-            requireModelServiceSettings(settings)
-            settingsRepository.createProfile(name, settings)
-        }
-
-    fun deleteModelProfile(profileId: String) = mutateModelProfiles("模型配置已删除") {
-        settingsRepository.deleteProfile(profileId)
-    }
-
-    fun renameModelProfile(profileId: String, name: String) = mutateModelProfiles {
-        settingsRepository.renameProfile(profileId, name)
     }
 
     fun approvePending() {
@@ -1537,16 +1650,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prepareGitToolchain()
     } catch (error: CancellationException) { throw error }
     catch (error: Exception) {
-        _state.update { it.copy(gitError = error.message ?: "Git 环境不可用，请重试初始化",
-            internalRuntimeInstallMessage = error.message ?: "Git 工具链安装失败") }
+        _state.update { it.copy(gitError = error.message ?: "Git 环境不可用，请重试初始化") }
+        _state.publish { it.copy(internalRuntimeInstallMessage = error.message ?: "Git 工具链安装失败") }
         false
     } finally {
-        _state.update { it.copy(internalRuntimeInstalling = false) }
+        _state.publish { it.copy(internalRuntimeInstalling = false) }
     }
 
     private suspend fun prepareGitToolchain(): Boolean {
         if (internalRuntime.isGitReady()) return true
-        _state.update {
+        _state.publish {
             it.copy(
                 internalRuntimeInstalling = true,
                 internalRuntimeInstallProgress = 0.02f,
@@ -1554,7 +1667,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         val installed = internalRuntime.ensureInstalled { message, progress ->
-            _state.update {
+            _state.publish {
                 it.copy(
                     internalRuntimeInstallMessage = message,
                     internalRuntimeInstallProgress = progress.coerceIn(0f, 1f),
@@ -1563,7 +1676,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val gitReady = internalRuntime.isGitReady()
         val success = installed || gitReady
-        _state.update {
+        _state.publish {
             it.copy(
                 internalRuntimeInstalling = false,
                 internalRuntimeInstallProgress = if (success) 1f else 0f,
@@ -1599,44 +1712,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshFiles() {
-        if (workspaceNeedsConfiguration) return
-        viewModelScope.launch {
-            runCatching {
-                val normalized = workspace.normalizeWorkspacePath(
-                    _state.value.currentDirectory,
-                )
-                if (normalized != _state.value.currentDirectory) {
-                    _state.update { it.copy(currentDirectory = normalized) }
-                }
-                workspace.listChildren(normalized)
-            }.onSuccess { files ->
-                _state.update { it.copy(files = files) }
-            }.onFailure { error ->
+        val current = _state.value
+        if (!current.workspaceReady || current.workspaceChanging) return
+        launchInConversation {
+            fun matches(state: AppUiState) = !state.workspaceChanging &&
+                state.workspacePath == current.workspacePath && state.currentDirectory == current.currentDirectory
+            try {
+                val normalized = workspace.normalizeWorkspacePath(current.currentDirectory)
+                val files = workspace.listChildren(normalized)
+                _state.update { if (matches(it)) it.copy(currentDirectory = normalized, files = files) else it }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
                 val message = error.message ?: "文件访问被系统拒绝"
-                val permissionHint = if (
-                    error is SecurityException ||
-                    message.contains("permission", ignoreCase = true) ||
-                    message.contains("EACCES", ignoreCase = true)
-                ) {
-                    "。请在系统设置中开启“所有文件访问”"
-                } else {
-                    ""
-                }
-                _state.update {
-                    it.copy(
-                        files = emptyList(),
-                        notice = "无法读取目录：$message$permissionHint",
-                    )
-                }
+                val hint = if (error is SecurityException || message.contains("permission", true) ||
+                    message.contains("EACCES", true)) "。请在系统设置中开启“所有文件访问”" else ""
+                _state.update { if (matches(it)) it.copy(files = emptyList(), notice = "无法读取目录：$message$hint") else it }
             }
         }
     }
 
     fun openDirectory(path: String) {
-        viewModelScope.launch {
+        if (!requireWorkspaceReady()) return
+        val root = _state.value.workspacePath
+        launchInConversation {
             runCatching { workspace.normalizeWorkspacePath(path) }
                 .onSuccess { normalized ->
-                    _state.update { it.copy(currentDirectory = normalized) }
+                    _state.update { if (it.workspacePath == root && !it.workspaceChanging) it.copy(currentDirectory = normalized) else it }
                     refreshFiles()
                 }
                 .onFailure { error ->
@@ -1656,15 +1757,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openWorkspacePicker() {
+        val path = _state.value.let { it.workspacePath.ifBlank { it.defaultWorkspacePath.ifBlank { "/sdcard" } } }
         _state.update {
             it.copy(
                 workspacePickerVisible = true,
-                workspacePickerPath = workspace.displayRoot,
+                workspacePickerPath = path,
                 workspacePickerEntries = emptyList(),
                 workspacePickerError = null,
             )
         }
-        browseWorkspaceDirectory(workspace.displayRoot)
+        browseWorkspaceDirectory(path)
     }
 
     fun browseWorkspaceDirectory(path: String) {
@@ -1675,11 +1777,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 workspacePickerError = null,
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        launchInConversation(Dispatchers.IO) {
             runCatching { workspace.listDirectories(path) }
                 .onSuccess { entries ->
                     _state.update {
-                        it.copy(
+                        if (it.workspacePickerPath != path || it.workspaceChanging) it else it.copy(
                             workspacePickerEntries = entries,
                             workspacePickerLoading = false,
                         )
@@ -1687,7 +1789,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { error ->
                     _state.update {
-                        it.copy(
+                        if (it.workspacePickerPath != path || it.workspaceChanging) it else it.copy(
                             workspacePickerEntries = emptyList(),
                             workspacePickerLoading = false,
                             workspacePickerError = error.message ?: "无法浏览目录",
@@ -1698,47 +1800,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun chooseWorkspaceDirectory(path: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val previous = workspace.displayRoot
-            runCatching {
-                workspace.configure(path)
-                workspace.ensureWorkspace()
-            }.onSuccess {
-                workspaceNeedsConfiguration = false
-                settingsRepository.saveWorkspacePath(workspace.displayRoot)
-                auditLog.append(
-                    "workspace",
-                    "切换工作区",
-                    "from=$previous to=${workspace.displayRoot}",
-                    "success",
-                )
-                withContext(Dispatchers.Main) {
-                    terminalManager.restart()
-                }
+        val current = _state.value
+        val id = current.currentConversationId ?: return
+        val runtime = runtimeFor(id)
+        if (runtime.fileMutations.get() != 0 || current.workspaceChanging || current.agentRunning || current.agentAttachmentsLoading ||
+            current.editorBusy || current.editorDirty || current.gitLoading || current.gitDiffLoading || current.gitCommitDetailLoading || current.scriptRunning || current.terminalRunning) {
+            _state.update { it.copy(workspacePickerError = "请先保存编辑内容并等待此对话的任务结束") }
+            return
+        }
+        _state.update { it.copy(workspaceChanging = true, workspacePickerLoading = true, workspacePickerError = null) }
+        launchInConversation {
+            try {
+                runtime.workspace.configure(path)
+                val root = runtime.workspace.displayRoot
+                terminalManager.closeConversation(id, keepWorkspace = runtime.workspace.root)
+                conversationCache[id]?.let { conversationCache[id] = it.copy(workspacePath = root) }
+                if (currentConversation?.id == id) currentConversation = conversationCache[id]
                 _state.update {
-                    it.copy(
-                        settings = it.settings.copy(workspacePath = workspace.displayRoot),
-                        workspacePath = workspace.displayRoot,
-                        workspacePickerVisible = false,
-                        currentDirectory = ".",
-                        activeFile = null,
-                        editorContent = "",
-                        editorDirty = false,
-                        notice = "工作区已切换到 ${workspace.displayRoot}",
-                    )
+                    it.copy(settings = it.settings.copy(workspacePath = root), workspacePath = root,
+                        workspaceReady = true, workspaceError = null, workspacePickerVisible = false,
+                        currentDirectory = ".", files = emptyList(), activeFile = null, editorContent = "",
+                        editorDirty = false, editorOpenErrorPath = null, editorDiagnostics = emptyList(),
+                        mentionFiles = emptyList(), agentPlanToExecute = null, agentPlanWorkspacePath = null,
+                        gitState = dev.pocketagent.data.GitState(), gitDiff = "", gitDiffTitle = null,
+                        gitCommitDetail = null, gitError = null, notice = "工作区已切换到 $root")
                 }
-                closeGitDiff()
-                closeGitCommitDetail()
-                refreshFiles()
-                refreshGit()
-            }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        workspacePickerError = error.message ?: "无法切换工作区",
-                        workspacePickerLoading = false,
-                    )
-                }
+                _state.publish { it.copy(conversations = conversationSummaries()) }
+                saveConversationCache()
+                auditLog.append("workspace", "切换工作区", "id=$id from=${current.workspacePath} to=$root", "success")
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                _state.update { it.copy(workspacePickerError = error.message ?: "无法切换工作区") }
+            } finally {
+                _state.update { it.copy(workspaceChanging = false, workspacePickerLoading = false) }
             }
+            refreshFiles()
+            if (_state.value.tab == AppTab.GIT) refreshGit()
+            if (state.value.currentConversationId == id) refreshExtensions()
         }
     }
 
@@ -1747,76 +1845,83 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshGit() {
-        if (_state.value.gitLoading) return
-        val workspacePath = _state.value.workspacePath
-        _state.publish { it.copy(gitLoading = true, gitError = null) }
-        viewModelScope.launch(Dispatchers.IO) {
+        val current = _state.value
+        if (!current.workspaceReady || current.workspaceChanging || current.gitLoading) return
+        val workspacePath = current.workspacePath
+        _state.update { it.copy(gitLoading = true, gitError = null) }
+        launchInConversation(Dispatchers.IO) {
             try {
                 check(ensureGitToolchain()) { _state.value.gitError ?: "Git 工具链安装失败，请重试环境初始化" }
                 val git = gitRepository.state()
                 val repositories = if (git.isRepository) managedRepositoryStore.touch(workspace.displayRoot)
                     else managedRepositoryStore.load()
-                _state.publish {
-                    if (it.workspacePath != workspacePath) it
-                    else it.copy(gitState = git, gitError = git.error, managedRepositories = repositories)
+                _state.publish { it.copy(managedRepositories = repositories) }
+                _state.update {
+                    if (it.workspacePath != workspacePath) it else it.copy(gitState = git, gitError = git.error)
                 }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                _state.publish { if (it.workspacePath != workspacePath) it else it.copy(gitError = error.message ?: "无法读取 Git 状态") }
-            } finally { _state.publish { it.copy(gitLoading = false) } }
+                _state.update { if (it.workspacePath != workspacePath) it else it.copy(gitError = error.message ?: "无法读取 Git 状态") }
+            } finally { _state.update { it.copy(gitLoading = false) } }
         }
     }
 
     fun openGitDiff(change: GitChange) {
+        if (!requireWorkspaceReady()) return
+        val runtime = selectedRuntime ?: return
         if (_state.value.gitLoading) return
-        val revision = gitDiffRevision.incrementAndGet()
-        gitDiffJob?.cancel()
+        val revision = runtime.gitDiffRevision.incrementAndGet()
+        runtime.gitDiffJob?.cancel()
         val workspacePath = _state.value.workspacePath
         _state.update { it.copy(gitDiffLoading = true, gitDiffTitle = "${change.status}  ${change.path}", gitDiff = "", gitError = null) }
-        gitDiffJob = viewModelScope.launch(Dispatchers.IO) {
+        runtime.gitDiffJob = launchInConversation(Dispatchers.IO) {
             try {
                 val diff = gitRepository.diff(change)
-                if (gitDiffRevision.get() == revision) _state.update {
+                if (runtime.gitDiffRevision.get() == revision) _state.update {
                     if (it.workspacePath == workspacePath) it.copy(gitDiff = diff) else it
                 }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                if (gitDiffRevision.get() == revision) _state.update { it.copy(gitDiff = error.message ?: "无法读取差异") }
+                if (runtime.gitDiffRevision.get() == revision) _state.update { it.copy(gitDiff = error.message ?: "无法读取差异") }
             } finally {
-                if (gitDiffRevision.get() == revision) _state.update { it.copy(gitDiffLoading = false) }
+                if (runtime.gitDiffRevision.get() == revision) _state.update { it.copy(gitDiffLoading = false) }
             }
         }
     }
 
     fun closeGitDiff() {
-        gitDiffRevision.incrementAndGet()
-        gitDiffJob?.cancel()
+        val runtime = selectedRuntime ?: return
+        runtime.gitDiffRevision.incrementAndGet()
+        runtime.gitDiffJob?.cancel()
         _state.update { it.copy(gitDiff = "", gitDiffTitle = null, gitDiffLoading = false) }
     }
 
     fun openGitCommitDetail(hash: String) {
-        val revision = gitDetailRevision.incrementAndGet()
-        gitDetailJob?.cancel()
+        if (!requireWorkspaceReady()) return
+        val runtime = selectedRuntime ?: return
+        val revision = runtime.gitDetailRevision.incrementAndGet()
+        runtime.gitDetailJob?.cancel()
         val workspacePath = _state.value.workspacePath
         _state.update { it.copy(gitCommitDetail = null, gitCommitDetailLoading = true, gitError = null) }
-        gitDetailJob = viewModelScope.launch(Dispatchers.IO) {
+        runtime.gitDetailJob = launchInConversation(Dispatchers.IO) {
             try {
                 val detail = gitRepository.commitDetail(hash)
-                if (gitDetailRevision.get() == revision) _state.update {
+                if (runtime.gitDetailRevision.get() == revision) _state.update {
                     if (it.workspacePath == workspacePath) it.copy(gitCommitDetail = detail) else it
                 }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                if (gitDetailRevision.get() == revision) _state.update { it.copy(gitError = error.message ?: "无法读取提交详情") }
+                if (runtime.gitDetailRevision.get() == revision) _state.update { it.copy(gitError = error.message ?: "无法读取提交详情") }
             } finally {
-                if (gitDetailRevision.get() == revision) _state.update { it.copy(gitCommitDetailLoading = false) }
+                if (runtime.gitDetailRevision.get() == revision) _state.update { it.copy(gitCommitDetailLoading = false) }
             }
         }
     }
 
     fun closeGitCommitDetail() {
-        gitDetailRevision.incrementAndGet()
-        gitDetailJob?.cancel()
+        val runtime = selectedRuntime ?: return
+        runtime.gitDetailRevision.incrementAndGet()
+        runtime.gitDetailJob?.cancel()
         _state.update { it.copy(gitCommitDetail = null, gitCommitDetailLoading = false) }
     }
 
@@ -2077,9 +2182,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sshAccountId: String?,
         branch: String?,
     ) {
-        if (_state.value.gitLoading) return
+        if (!requireWorkspaceReady() || _state.value.gitLoading) return
         _state.update { it.copy(gitLoading = true, gitError = null) }
-        viewModelScope.launch(Dispatchers.IO) {
+        launchInConversation(Dispatchers.IO) {
             if (!ensureGitToolchain()) {
                 _state.update {
                     it.copy(
@@ -2087,7 +2192,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         gitError = "Git 工具链安装失败",
                     )
                 }
-                return@launch
+                return@launchInConversation
             }
             val result = runCatching {
                 gitRepository.clone(url, folder, username, token, sshAccountId, branch)
@@ -2107,16 +2212,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (result.success) "success" else result.message,
             )
             if (result.success) {
-                refreshGitAccounts()
-                chooseWorkspaceDirectory(File(workspace.root, folder).absolutePath)
+                withContext(Dispatchers.Main) {
+                    refreshGitAccounts()
+                    chooseWorkspaceDirectory(File(workspace.root, folder).absolutePath)
+                }
             }
         }
     }
 
     private fun runGitAction(action: suspend () -> GitOperationResult) {
+        if (!requireWorkspaceReady()) return
         if (_state.value.gitLoading) return
         _state.update { it.copy(gitLoading = true, gitError = null) }
-        viewModelScope.launch(Dispatchers.IO) {
+        launchInConversation(Dispatchers.IO) {
             if (!ensureGitToolchain()) {
                 _state.update {
                     it.copy(
@@ -2124,7 +2232,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         gitError = "Git 工具链安装失败",
                     )
                 }
-                return@launch
+                return@launchInConversation
             }
             val result = runCatching { action() }
                 .getOrElse { GitOperationResult(false, it.message ?: "Git 操作失败") }
@@ -2158,18 +2266,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadEditorFile(path: String, encoding: dev.pocketagent.data.EditorEncoding?) {
+        if (!requireWorkspaceReady()) return
         val initial = _state.value
         if (initial.editorBusy) return
         val root = workspace.root
         _state.update { it.copy(editorBusy = true) }
-        viewModelScope.launch {
+        launchInConversation {
             try {
                 val document = workspace.readEditorDocument(path, encoding)
                 val current = _state.value
-                if (workspace.root != root || current.activeFile != initial.activeFile) return@launch
+                if (workspace.root != root || current.activeFile != initial.activeFile) return@launchInConversation
                 if (current.editorContent != initial.editorContent) {
                     _state.update { it.copy(notice = "读取期间有新的编辑，已取消重新打开；请保存后重试") }
-                    return@launch
+                    return@launchInConversation
                 }
                 _state.update {
                     it.copy(activeFile = path, editorContent = document.content,
@@ -2191,11 +2300,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createWorkspaceEntry(name: String, directory: Boolean) {
+        if (!requireWorkspaceReady()) return
         val trimmed = name.trim()
         if (trimmed.isBlank()) return
         val parent = _state.value.currentDirectory
         val path = if (parent == ".") trimmed else "$parent/$trimmed"
-        viewModelScope.launch(Dispatchers.IO) {
+        launchWorkspaceMutation {
             runCatching {
                 if (directory) workspace.createDirectory(path)
                 else workspace.createFile(path)
@@ -2219,7 +2329,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun renameWorkspaceEntry(path: String, newName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!requireWorkspaceReady()) return
+        launchWorkspaceMutation {
             runCatching { workspace.renameEntry(path, newName.trim()) }
                 .onSuccess {
                     auditLog.append("file", "重命名", "$path -> ${newName.trim()}", "success")
@@ -2239,7 +2350,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteWorkspaceEntry(path: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!requireWorkspaceReady()) return
+        launchWorkspaceMutation {
             runCatching { workspace.deleteEntry(path) }
                 .onSuccess {
                     auditLog.append("file", "删除", path, "success")
@@ -2271,6 +2383,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateEditorForConversation(id: Long?, root: String, path: String?, revision: Int, content: String) {
+        val current = _state.value
+        if (id == null || current.currentConversationId != id || current.workspacePath != root ||
+            current.activeFile != path || current.editorRevision != revision) return
+        updateEditor(content)
+    }
+
     fun updateEditor(content: String) {
         val path = _state.value.activeFile
         _state.update {
@@ -2286,12 +2405,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun saveEditor(editorContent: String) = saveEditorAs(editorContent, _state.value.editorEncoding)
 
     fun saveEditorAs(editorContent: String, encoding: dev.pocketagent.data.EditorEncoding) {
+        if (!requireWorkspaceReady()) return
         val current = _state.value
         val path = current.activeFile ?: return
         if (current.editorBusy) return
         val root = workspace.root
         _state.update { it.copy(editorContent = editorContent, editorDirty = true, editorBusy = true) }
-        viewModelScope.launch {
+        launchInConversation {
             try {
                 workspace.writeEditorDocument(path, editorContent, encoding)
                 _state.update {
@@ -2317,13 +2437,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         delayMs: Long = 450,
     ) {
         editorLintJob?.cancel()
-        editorLintJob = viewModelScope.launch(Dispatchers.IO) {
+        editorLintJob = launchInConversation(Dispatchers.IO) {
             delay(delayMs)
             if (
                 _state.value.activeFile != path ||
                 _state.value.editorContent != content
             ) {
-                return@launch
+                return@launchInConversation
             }
             val diagnostics = runEditorLint(path, content)
             if (_state.value.activeFile == path) {
@@ -2460,6 +2580,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runEditorFile(editorContent: String) {
+        if (!requireWorkspaceReady()) return
         if (_state.value.scriptRunning) return
         val path = _state.value.activeFile ?: return
         val extension = path.substringAfterLast('.', "").lowercase()
@@ -2494,7 +2615,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 scriptOutput = "正在运行：\n$command\n\n",
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        launchInConversation(Dispatchers.IO) {
             var editorSaved = false
             val output = runCatching {
                 workspace.writeEditorDocument(path, editorContent, encoding)
@@ -2543,6 +2664,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runTerminal(command: String) {
+        if (!requireWorkspaceReady()) return
         val trimmed = command.trim()
         if (trimmed.isBlank() || _state.value.terminalRunning) return
         val asRoot = false
@@ -2558,7 +2680,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "命令运行器",
             "root=$asRoot command=$trimmed",
         )
-        viewModelScope.launch {
+        launchInConversation {
             val result = commandRunner.run(
                 command = trimmed,
                 workingDir = workspace.root,
@@ -2621,8 +2743,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runRootDiagnostic() {
+        if (!requireWorkspaceReady()) return
         selectTab(AppTab.TERMINAL)
-        viewModelScope.launch(Dispatchers.IO) {
+        launchInConversation(Dispatchers.IO) {
             val result = commandRunner.run(
                 command = "echo ROOT_DIAG_OK; id -u; pwd",
                 workingDir = workspace.root,
@@ -2759,6 +2882,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * Runs as a short agent job so the running flag and the stop button stay accurate.
      */
     fun compactContext() {
+        if (!requireWorkspaceReady()) return
         if (_state.value.agentRunning) {
             _state.update { it.copy(notice = "任务进行中，结束后再压缩上下文") }
             return
@@ -2878,8 +3002,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resumeConversation(deepId: String, confirmed: Boolean = false) {
         val targetId = _state.value.currentConversationId ?: return
-        if (_state.value.agentRunning) {
-            _state.update { it.copy(notice = "请先停止或等待当前任务结束") }; return
+        if (runtimes[targetId]?.fileMutations?.get()?.let { it != 0 } == true ||
+            _state.value.let { it.agentRunning || it.workspaceChanging || it.editorBusy || it.editorDirty ||
+                it.scriptRunning || it.gitLoading || it.terminalRunning }) {
+            _state.update { it.copy(notice = "请先保存编辑内容并等待此对话的任务结束") }; return
         }
         val source = conversationCache.values.firstOrNull { it.deepId.equals(deepId, ignoreCase = true) }
         if (source == null || source.id == targetId) {
@@ -2888,7 +3014,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (runtimes[source.id]?.job != null) {
             _state.update { it.copy(notice = "源对话正在运行，请结束后再继承") }; return
         }
-        if (!confirmed && (_state.value.chat.any { it.role == ChatRole.USER } || _state.value.queuedPrompts.isNotEmpty())) {
+        val current = _state.value
+        val draftReference = parseConversationResumeCommand(current.agentInputDraft)
+        val hasUnsentDraft = current.agentInputDraft.isNotBlank() &&
+            draftReference != ConversationResumeCommand.Resume(deepId)
+        if (!confirmed && (current.chat.any { it.role == ChatRole.USER } || current.queuedPrompts.isNotEmpty() || hasUnsentDraft)) {
             _state.update { it.copy(pendingResumeDeepId = source.deepId) }; return
         }
         flushComposer()
@@ -2918,15 +3048,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (command.startsWith("/resume-confirm ")) {
             val id = command.substringAfter(' ').trim()
-            if (_state.value.pendingResumeDeepId == id) resumeConversation(id, confirmed = true)
+            if (_state.value.pendingResumeDeepId.equals(id, ignoreCase = true)) resumeConversation(id, confirmed = true)
             return
         }
-        if (_state.value.agentAttachments.isEmpty() && (command == "/resume" || command.startsWith("/resume ") ||
-                Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}").matches(command))) {
-            val id = command.removePrefix("/resume").trim()
-            if (id.isEmpty()) _state.update { it.copy(notice = "用法：/resume 会话ID，或直接发送历史里的会话ID") }
-            else resumeConversation(id)
-            return
+        when (val resume = parseConversationResumeCommand(text)) {
+            is ConversationResumeCommand.Resume -> {
+                if (_state.value.agentAttachments.isNotEmpty()) {
+                    _state.update { it.copy(notice = "请先移除待发送的附件，再继承历史对话") }
+                } else {
+                    resumeConversation(resume.deepId)
+                }
+                return
+            }
+            ConversationResumeCommand.Invalid -> {
+                _state.update { it.copy(notice = "请发送完整的深度 ID，或从加号菜单选择「继承对话」") }
+                return
+            }
+            null -> Unit
         }
         if (_state.value.agentAttachments.isEmpty() && command in setOf("/plan", "/review", "/init", "/compact")) {
             if (!_state.value.agentRunning) _state.update { it.copy(agentInputDraft = "") }
@@ -2961,6 +3099,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (prompt.isBlank() && attachments.isEmpty()) return
+        if (!requireWorkspaceReady()) return
         if (_state.value.settings.apiKey.isBlank()) {
             _state.update { it.copy(notice = "请先在设置里填写 API Key") }
             return
@@ -2989,9 +3128,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         val taskAgent = settingsRepository.loadPromptPresets().active
         val taskSettings = _state.value.settings
-        val taskWorkspacePath = workspace.root.canonicalPath
         val conversationId = targetId
         val runtime = runtimeFor(conversationId)
+        val taskWorkspacePath = runtime.workspace.root.canonicalPath
         val sessionEngine = runtime.engine
         val taskGoal = _state.value.agentGoal?.takeIf { goal ->
             goal.phase == GoalPhase.ACTIVE && taskMode == AgentTaskMode.EXECUTE &&
@@ -3038,13 +3177,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val modelText = withContext(Dispatchers.IO) {
                     val base = attachmentStore.modelText(prompt, attachments)
                     if (taskMode == AgentTaskMode.REVIEW) {
-                        val changes = gitRepository.reviewChanges()
+                        val changes = runtime.git.reviewChanges()
                         require(changes.isNotEmpty()) { "当前没有可审查的改动" }
                         var remaining = 100_000
                         val diff = buildString {
                             for (change in changes) {
                                 if (remaining <= 0) { append("\n[后续差异超出预算，请明确说明覆盖限制]\n"); break }
-                                val raw = gitRepository.diff(change)
+                                val raw = runtime.git.diff(change)
                                 val part = raw.take(remaining)
                                 append("\n### ${change.path} (${if (change.staged) "暂存区" else "工作区"})\n").append(part)
                                 if (part.length < raw.length) append("\n[此文件差异已截断]\n")
@@ -3842,19 +3981,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else -> tokens.toString()
         }
 
-    private fun ModelProfile.toSettings(workspacePath: String): AiSettings = AiSettings(
-        baseUrl = baseUrl,
-        model = model,
-        apiKey = apiKey,
-        contextWindow = contextWindow,
-        workspacePath = workspacePath,
-        reasoningEffort = reasoningEffort,
-        customReasoningEfforts = customReasoningEfforts,
-    )
-
     override fun onCleared() {
         flushComposer()
         runtimes.values.forEach { it.close() }
+        terminalManager.close()
         subagentManager.stopAll()
         agentExtensions.close()
         aiClient.cancel()

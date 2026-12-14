@@ -15,6 +15,7 @@ data class ModelProfile(
     val contextWindow: Int,
     val reasoningEffort: String,
     val customReasoningEfforts: List<String>? = null,
+    val enabledModels: List<String>? = null,
 )
 
 data class AiSettings(
@@ -25,6 +26,7 @@ data class AiSettings(
     val workspacePath: String = "",
     val reasoningEffort: String = "auto",
     val customReasoningEfforts: List<String>? = null,
+    val enabledModels: List<String>? = null,
 )
 
 class SettingsRepository(
@@ -84,23 +86,15 @@ class SettingsRepository(
     }
 
     @Synchronized
-    fun save(settings: AiSettings, profileId: String = activeProfileId()) {
+    fun save(settings: AiSettings, profileId: String = activeProfileId(), name: String? = null) {
         val profiles = loadProfilesInternal().toMutableList()
         val id = profileId
         val index = profiles.indexOfFirst { it.id == id }
         require(index >= 0) { "模型配置不存在，请重新打开设置" }
         val previous = profiles[index]
-        val updated = previous.copy(
-            baseUrl = settings.baseUrl.trim(),
-            model = settings.model.trim(),
-            apiKey = settings.apiKey.trim(),
-            contextWindow = settings.contextWindow.coerceIn(MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW),
-            reasoningEffort = settings.reasoningEffort.trim().ifBlank { "auto" },
-            customReasoningEfforts = settings.customReasoningEfforts?.let(dev.pocketagent.agent.ReasoningEffortSupport::normalize),
-        )
+        val updated = previous.withSettings(settings, name)
         profiles[index] = updated
-        saveProfilesInternal(profiles, activeProfileId())
-        saveWorkspacePath(settings.workspacePath)
+        saveProfilesInternal(profiles, activeProfileId(), credentialProfileId = id.takeIf { updated.apiKey != previous.apiKey })
     }
 
     @Synchronized
@@ -117,9 +111,11 @@ class SettingsRepository(
             apiKey = settings.apiKey.trim(),
             contextWindow = settings.contextWindow.coerceIn(MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW),
             reasoningEffort = "auto",
+            customReasoningEfforts = settings.customReasoningEfforts?.let(dev.pocketagent.agent.ReasoningEffortSupport::normalize),
+            enabledModels = settings.enabledModels?.let(::normalizeEnabledModels),
         )
         profiles += profile
-        saveProfilesInternal(profiles, profile.id)
+        saveProfilesInternal(profiles, profile.id, credentialProfileId = profile.id)
         return profile
     }
 
@@ -139,15 +135,6 @@ class SettingsRepository(
         val profiles = loadProfilesInternal()
         require(profiles.any { it.id == id }) { "模型配置不存在" }
         preferences.edit().putString("active_profile_id", id).apply()
-    }
-
-    @Synchronized
-    fun renameProfile(id: String, name: String) {
-        val profiles = loadProfilesInternal().toMutableList()
-        val index = profiles.indexOfFirst { it.id == id }
-        require(index >= 0) { "模型配置不存在" }
-        profiles[index] = profiles[index].copy(name = name.trim().ifBlank { profiles[index].name })
-        saveProfilesInternal(profiles, activeProfileId())
     }
 
     private fun loadProfilesInternal(): MutableList<ModelProfile> {
@@ -170,6 +157,10 @@ class SettingsRepository(
                                 contextWindow = item.optInt("context_window", 128_000)
                                     .coerceIn(MIN_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW),
                                 reasoningEffort = item.optString("reasoning_effort", "auto"),
+                                enabledModels = item.optJSONArray("enabled_models")?.let { models ->
+                                    normalizeEnabledModels((0 until models.length()).map { models.optString(it) })
+                                        .takeIf { it.isNotEmpty() }
+                                },
                                 customReasoningEfforts = item.optJSONArray("custom_reasoning_efforts")?.let { array ->
                                     dev.pocketagent.agent.ReasoningEffortSupport.normalize(
                                         (0 until array.length()).map { array.optString(it) })
@@ -196,17 +187,16 @@ class SettingsRepository(
             reasoningEffort = preferences.getString("reasoning_effort", "auto")
                 .orEmpty()
                 .ifBlank { "auto" },
-        ).let { profile ->
-            if (profile.apiKey.isNotBlank()) {
-                secretStore.putApiKey(profile.id, profile.apiKey)
-            }
-            profile
-        }
-        saveProfilesInternal(mutableListOf(migrated), migrated.id)
+        )
+        saveProfilesInternal(mutableListOf(migrated), migrated.id, credentialProfileId = migrated.id)
         return mutableListOf(migrated)
     }
 
-    private fun saveProfilesInternal(profiles: List<ModelProfile>, activeId: String) {
+    private fun saveProfilesInternal(
+        profiles: List<ModelProfile>,
+        activeId: String,
+        credentialProfileId: String? = null,
+    ) {
         val array = JSONArray()
         profiles.forEach { profile ->
             array.put(
@@ -218,11 +208,14 @@ class SettingsRepository(
                     put("context_window", profile.contextWindow)
                     put("reasoning_effort", profile.reasoningEffort)
                     profile.customReasoningEfforts?.let { put("custom_reasoning_efforts", JSONArray(it)) }
+                    profile.enabledModels?.let { put("enabled_models", JSONArray(it)) }
                 },
             )
-            secretStore.putApiKey(profile.id, profile.apiKey)
-            // Remove obsolete image-only credentials; image requests use the active profile.
-            secretStore.removeApiKey("image-${profile.id}")
+            if (profile.id == credentialProfileId) {
+                secretStore.putApiKey(profile.id, profile.apiKey)
+                // Remove obsolete image-only credentials; image requests use the active profile.
+                secretStore.removeApiKey("image-${profile.id}")
+            }
         }
         preferences.edit()
             .putString("model_profiles", array.toString())
@@ -240,16 +233,6 @@ class SettingsRepository(
     fun saveWorkspacePath(path: String) {
         preferences.edit().putString("workspace_path", path.trim()).apply()
     }
-
-    private fun ModelProfile.toSettings(workspacePath: String): AiSettings = AiSettings(
-        baseUrl = baseUrl,
-        model = model,
-        apiKey = apiKey,
-        contextWindow = contextWindow,
-        workspacePath = workspacePath,
-        reasoningEffort = reasoningEffort,
-        customReasoningEfforts = customReasoningEfforts,
-    )
 
     companion object {
         const val MAX_CUSTOM_PROMPT_LENGTH = 16_000

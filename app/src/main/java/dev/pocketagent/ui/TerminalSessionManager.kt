@@ -25,7 +25,7 @@ import java.io.File
 class TerminalSessionManager(
     context: Context,
     private val runtime: TermuxRuntime,
-    private val workspace: () -> File,
+    private val workspace: () -> Pair<Long, File>?,
     private val auditLog: AuditLog,
 ) : TerminalSessionClient, TerminalViewClient {
     private val appContext = context.applicationContext
@@ -43,7 +43,8 @@ class TerminalSessionManager(
         }
     }
     private var view: TerminalView? = null
-    private var session: TerminalSession? = null
+    private val sessions = mutableMapOf<Pair<Long, File>, TerminalSession>()
+    private var attachedKey: Pair<Long, File>? = null
     private val terminalInput = StringBuilder()
     private var darkTheme = true
     var controlPressed by mutableStateOf(false)
@@ -93,8 +94,11 @@ class TerminalSessionManager(
 
     fun pasteClipboard() {
         releaseModifiers()
+        val key = workspace() ?: return
+        if (attachedKey != key) return
+        val current = sessions[key] ?: return
         view?.requestFocus()
-        onPasteTextFromClipboard(currentSession())
+        onPasteTextFromClipboard(current)
     }
 
     init {
@@ -113,30 +117,37 @@ class TerminalSessionManager(
 
     @Synchronized
     fun currentSession(): TerminalSession {
-        session?.takeIf { it.isRunning }?.let { return it }
+        val key = checkNotNull(workspace()) { "Conversation workspace is not ready" }
+        sessions[key]?.takeIf { it.isRunning }?.let { return it }
+        val directory = key.second
         val (shellPath, arguments) = runtime.terminalShell()
         val environment = runtime.environmentArray()
         val created = TerminalSession(
             shellPath,
-            workspace().absolutePath,
+            directory.absolutePath,
             arguments,
             environment,
             5_000,
             this,
         )
-        session = created
+        sessions[key] = created
         configureTerminalColors()
         auditLog.append(
             "terminal",
             "启动 Shell",
-            "cwd=${workspace().absolutePath} runtime=unified",
+            "cwd=${directory.absolutePath} runtime=unified",
         )
-        view?.attachSession(created)
         return created
     }
 
     @Synchronized
     fun attach(newView: TerminalView) {
+        val key = workspace() ?: return
+        if (attachedKey != key) {
+            flushTerminalCommand()
+            releaseModifiers()
+        }
+        attachedKey = key
         view = newView
         newView.setTerminalViewClient(this)
         applyFontSize(newView)
@@ -151,19 +162,37 @@ class TerminalSessionManager(
     @Synchronized
     fun detach(oldView: TerminalView) {
         if (view === oldView) {
+            flushTerminalCommand()
             releaseModifiers()
             oldView.attachSession(null)
             view = null
+            attachedKey = null
         }
     }
 
+    @Synchronized
     fun restart() {
+        val key = workspace() ?: return
         flushTerminalCommand()
-        session?.finishIfRunning()
-        session = null
+        sessions.remove(key)?.stopShell()
         auditLog.append("terminal", "重启 Shell", "用户请求重启")
         view?.let { attach(it) }
     }
+
+    @Synchronized
+    fun closeConversation(id: Long, keepWorkspace: File? = null) {
+        val keys = sessions.keys.filter { (sessionId, root) -> sessionId == id && root != keepWorkspace }
+        keys.forEach { sessions.remove(it)?.stopShell() }
+    }
+
+    @Synchronized
+    fun close() {
+        sessions.values.forEach { it.stopShell() }
+        sessions.clear()
+    }
+
+    // A TerminalSession creates the shell lazily when it gets a size; PID 0 is not a shell PID.
+    private fun TerminalSession.stopShell() { if (pid > 0) finishIfRunning() }
 
     fun increaseFont() {
         fontSizeSp = (fontSizeSp + 1).coerceAtMost(MAX_FONT_SP)
@@ -188,13 +217,13 @@ class TerminalSessionManager(
     }
 
     override fun onTextChanged(changedSession: TerminalSession) {
-        view?.post { view?.onScreenUpdated() }
+        if (sessions[attachedKey] === changedSession) view?.post { view?.onScreenUpdated() }
     }
 
     override fun onTitleChanged(changedSession: TerminalSession) = Unit
 
     override fun onSessionFinished(finishedSession: TerminalSession) {
-        flushTerminalCommand()
+        if (sessions[attachedKey] === finishedSession) flushTerminalCommand()
         auditLog.append(
             "terminal",
             "Shell 结束",
@@ -211,7 +240,7 @@ class TerminalSessionManager(
     override fun onPasteTextFromClipboard(session: TerminalSession) {
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(appContext)?.toString()
-        if (!text.isNullOrEmpty()) {
+        if (!text.isNullOrEmpty() && attachedKey == workspace() && sessions[attachedKey] === session) {
             auditLog.append("terminal", "粘贴", "chars=${text.length}")
             view?.mEmulator?.paste(text)
         }
@@ -277,6 +306,7 @@ class TerminalSessionManager(
     override fun isTerminalViewSelected(): Boolean = true
     override fun copyModeChanged(copyMode: Boolean) = Unit
     override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+        if (attachedKey != workspace()) return true
         if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
             flushTerminalCommand()
         }
@@ -293,6 +323,7 @@ class TerminalSessionManager(
     override fun readShiftKey(): Boolean = false
     override fun readFnKey(): Boolean = false
     override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+        if (attachedKey != workspace()) return true
         // TerminalView has already captured both modifiers for this code point.
         releaseModifiers()
         when {

@@ -22,7 +22,7 @@ internal object ConversationJson {
         conversations.sortedByDescending { it.updatedAt }.take(50).forEach { c ->
             w.beginObject().name("id").value(c.id).name("title").value(c.title)
                 .name("createdAt").value(c.createdAt).name("updatedAt").value(c.updatedAt)
-                .name("deep_id").value(c.deepId)
+                .name("deep_id").value(c.deepId).name("workspace_path").value(c.workspacePath)
             w.optional("inherited_from_deep_id", c.inheritedFromDeepId)
             c.modelSelection?.let { selection ->
                 w.name("model_selection").beginObject().name("profile_id").value(selection.profileId)
@@ -102,7 +102,7 @@ internal object ConversationJson {
     private fun readConversation(r: JsonReader): StoredConversation {
         var id: Long? = null; var title = "对话"; var created = 0L; var updated = 0L
         var messages: List<StoredMessage>? = null; var agent = emptyList<AgentMessage>()
-        var deepId: String? = null; var inherited: String? = null
+        var deepId: String? = null; var inherited: String? = null; var workspacePath = ""
         var selection: ConversationModelSelection? = null
         r.fields { when (it) {
             "id" -> id = r.nextLong(); "title" -> title = r.nextString()
@@ -110,6 +110,7 @@ internal object ConversationJson {
             "messages" -> messages = r.items { readMessage(r) }
             "agent_messages" -> agent = r.items { readAgentMessage(r) }
             "deep_id" -> deepId = r.nextString().takeIf { value -> value.isNotBlank() }
+            "workspace_path" -> workspacePath = r.nextString()
             "inherited_from_deep_id" -> inherited = r.nextString()
             "model_selection" -> {
                 var profile = ""; var model = ""; var effort = "auto"
@@ -125,7 +126,7 @@ internal object ConversationJson {
         } }
         return StoredConversation(id ?: throw IOException("历史会话缺少 id"), title, created, updated,
             messages ?: throw IOException("历史会话缺少有效的 messages 字段"), agent,
-            deepId ?: legacyConversationDeepId(requireNotNull(id), created), selection, inherited)
+            deepId ?: legacyConversationDeepId(requireNotNull(id), created), selection, inherited, workspacePath)
     }
 
     private fun readMessage(r: JsonReader): StoredMessage {

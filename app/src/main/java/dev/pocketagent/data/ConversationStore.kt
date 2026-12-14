@@ -40,6 +40,8 @@ data class StoredConversation(
     val deepId: String = legacyConversationDeepId(id, createdAt),
     val modelSelection: ConversationModelSelection? = null,
     val inheritedFromDeepId: String? = null,
+    /** Empty only for legacy history; bind it to the current workspace once at load time. */
+    val workspacePath: String = "",
 )
 
 data class ConversationSummary(
@@ -49,6 +51,7 @@ data class ConversationSummary(
     val messageCount: Int,
     val preview: String,
     val deepId: String = "",
+    val workspacePath: String = "",
 )
 
 class ConversationStore(context: Context) {

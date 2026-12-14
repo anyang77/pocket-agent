@@ -60,10 +60,12 @@ fun TerminalScreen(
         terminalManager.setDarkTheme(darkTheme)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            terminalView?.let(terminalManager::detach)
-        }
+    val workspaceReady = state.workspaceReady && !state.workspaceChanging
+    val terminalReady = workspaceReady && state.capabilities.internalTermuxReady
+    DisposableEffect(terminalView, terminalReady, state.currentConversationId, state.workspacePath) {
+        val attached = terminalView?.takeIf { terminalReady }
+        attached?.let(terminalManager::attach)
+        onDispose { attached?.let(terminalManager::detach) }
     }
 
     Column(modifier.imePadding()) {
@@ -83,14 +85,15 @@ fun TerminalScreen(
                     Column(Modifier.weight(1f)) {
                         Text("终端", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "su 提权 · exit 返回 · 共用开发工具链",
+                            state.workspacePath.takeIf { it.isNotBlank() }?.let { "对话工作区：$it" }
+                                ?: "正在准备对话工作区",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     TextButton(
                         onClick = terminalManager::restart,
-                        enabled = state.capabilities.internalTermuxReady,
+                        enabled = state.capabilities.internalTermuxReady && workspaceReady,
                     ) {
                         Text("重启")
                     }
@@ -124,12 +127,16 @@ fun TerminalScreen(
             return
         }
 
+        if (!workspaceReady) {
+            Text(state.workspaceError ?: "正在准备当前对话的工作区", Modifier.padding(20.dp))
+            return
+        }
+
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { context ->
                 TerminalView(context, null).apply {
                     setBackgroundColor(terminalBackground.toArgb())
-                    terminalManager.attach(this)
                     terminalView = this
                 }
             },

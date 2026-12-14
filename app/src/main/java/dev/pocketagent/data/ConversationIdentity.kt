@@ -16,8 +16,9 @@ data class ConversationModelSelection(
 ) {
     fun resolve(profiles: List<ModelProfile>, workspacePath: String): AiSettings? {
         val profile = profiles.firstOrNull { it.id == profileId } ?: return null
-        return AiSettings(profile.baseUrl, model, profile.apiKey, profile.contextWindow,
-            workspacePath, reasoningEffort, profile.customReasoningEfforts)
+        val settings = profile.toSettings(workspacePath)
+        if (!settings.allowsModel(model)) return settings
+        return settings.copy(model = model, reasoningEffort = reasoningEffort)
     }
 }
 

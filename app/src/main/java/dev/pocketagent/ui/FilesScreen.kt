@@ -103,9 +103,6 @@ fun FilesScreen(
     onRenameEntry: (String, String) -> Unit,
     onDeleteEntry: (String) -> Unit,
     onOpenWorkspacePicker: () -> Unit,
-    onBrowseWorkspaceDirectory: (String) -> Unit,
-    onChooseWorkspaceDirectory: (String) -> Unit,
-    onCloseWorkspacePicker: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     state.editorOpenErrorPath?.let { path ->
@@ -126,14 +123,6 @@ fun FilesScreen(
             onDismiss = onCloseScriptOutput,
         )
     }
-    if (state.workspacePickerVisible) {
-        WorkspaceDirectoryPicker(
-            state = state,
-            onBrowse = onBrowseWorkspaceDirectory,
-            onChoose = onChooseWorkspaceDirectory,
-            onClose = onCloseWorkspacePicker,
-        )
-    }
     if (state.activeFile == null) {
         FileList(
             state = state,
@@ -147,7 +136,7 @@ fun FilesScreen(
             onDeleteEntry = onDeleteEntry,
             modifier = modifier,
         )
-    } else {
+    } else androidx.compose.runtime.key(state.currentConversationId, state.workspacePath) {
         Editor(
             path = state.activeFile,
             content = state.editorContent,
@@ -182,7 +171,7 @@ private fun FileList(
     modifier: Modifier,
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(state.currentDirectory) {
+    LaunchedEffect(state.currentConversationId, state.workspacePath, state.currentDirectory) {
         listState.scrollToItem(0)
     }
     var query by rememberSaveable { mutableStateOf("") }
@@ -274,6 +263,10 @@ private fun FileList(
                 }
                 Icon(Icons.Outlined.UnfoldMore, "切换工作区", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+        state.workspaceError?.let { error ->
+            Text(error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         if (state.currentDirectory != ".") {
             DirectoryBreadcrumb(state.workspacePath, state.currentDirectory, onOpenDirectory, onGoParent)
@@ -478,7 +471,7 @@ private fun RenameEntryDialog(
 }
 
 @Composable
-private fun WorkspaceDirectoryPicker(
+internal fun WorkspaceDirectoryPicker(
     state: AppUiState,
     onBrowse: (String) -> Unit,
     onChoose: (String) -> Unit,
@@ -487,9 +480,11 @@ private fun WorkspaceDirectoryPicker(
     val parent = File(state.workspacePickerPath).parentFile?.absolutePath
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("选择工作区") },
+        title = { Text("选择当前对话的工作区") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("点文件夹进入，再点「使用此目录」保存。只影响当前对话。",
+                    style = MaterialTheme.typography.bodySmall)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

@@ -38,7 +38,7 @@ class WorkspaceRepository(
     val displayRoot: String
         get() = displayPath(root)
 
-    suspend fun configure(path: String): File = withContext(Dispatchers.IO) {
+    suspend fun configure(path: String, create: Boolean = true): File = withContext(Dispatchers.IO) {
         val requested = path.trim()
         val requestedTarget = if (requested.isBlank()) {
             defaultRoot
@@ -68,23 +68,18 @@ class WorkspaceRepository(
         }
 
         val directReady = runCatching {
-            target.mkdirs()
-            require(target.isDirectory) { "无法创建目录: ${target.path}" }
-            val probe = File(target, ".pocketagent-write-test")
-            probe.writeText("ok")
-            probe.delete()
+            if (create) target.mkdirs()
+            require(target.isDirectory) { "工作区目录不存在: ${target.path}" }
+            File.createTempFile(".pocketagent-write-", ".tmp", target).delete()
         }.isSuccess
 
         if (!directReady) {
             require(useRoot()) {
                 "无法写入 ${target.path}。请选择 App 可写目录，或先完成 Root 授权"
             }
-            val probePath = File(target, ".pocketagent-write-test").absolutePath
-            val result = runRoot(
-                "mkdir -p -- ${shellQuote(target.absolutePath)} && " +
-                    "printf ok > ${shellQuote(probePath)} && " +
-                    "rm -f -- ${shellQuote(probePath)}",
-            )
+            val directory = shellQuote(target.absolutePath)
+            val prepare = if (create) "mkdir -p -- $directory && " else "test -d $directory && "
+            val result = runRoot(prepare + "test -w $directory && test -x $directory")
             require(result.exitCode == 0) {
                 result.output.ifBlank { result.error ?: "Root 无法写入该工作区" }
             }
