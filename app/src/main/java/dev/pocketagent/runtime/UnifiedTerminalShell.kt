@@ -25,10 +25,8 @@ internal object UnifiedTerminalShell {
             if [ -r "${'$'}HOME/.bashrc" ]; then . "${'$'}HOME/.bashrc"; fi
             if [ "${'$'}EUID" -eq 0 ]; then
                 export HISTFILE="${'$'}HOME/.bash_history_root"
-                PS1='\u@codemate:\w# '
-            else
-                PS1='\u@codemate:\w\${'$'} '
             fi
+            PS1='\w\${'$'} '
             su() {
                 ${if (su == null) "printf '没有找到可用的 su\\n' >&2; return 127" else """
                 if [ "${'$'}#" -eq 0 ]; then

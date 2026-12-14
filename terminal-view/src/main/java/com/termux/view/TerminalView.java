@@ -970,6 +970,10 @@ public final class TerminalView extends View {
         int newRows = Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
 
         if (mEmulator == null || (newColumns != mEmulator.mColumns || newRows != mEmulator.mRows)) {
+            // Preserve the first visible history line on height-only changes (e.g. the IME).
+            // A width change reflows lines, so its old transcript index is no longer meaningful.
+            int historyAnchor = mEmulator != null && newColumns == mEmulator.mColumns && mTopRow < 0
+                ? mEmulator.getScreen().getActiveTranscriptRows() + mTopRow : -1;
             mTermSession.updateSize(newColumns, newRows, (int) mRenderer.getFontWidth(), mRenderer.getFontLineSpacing());
             mEmulator = mTermSession.getEmulator();
             mClient.onEmulatorSet();
@@ -978,7 +982,8 @@ public final class TerminalView extends View {
             if (mTerminalCursorBlinkerRunnable != null)
                 mTerminalCursorBlinkerRunnable.setEmulator(mEmulator);
 
-            mTopRow = 0;
+            mTopRow = historyAnchor < 0 ? 0 : Math.min(0,
+                historyAnchor - mEmulator.getScreen().getActiveTranscriptRows());
             scrollTo(0, 0);
             invalidate();
         }

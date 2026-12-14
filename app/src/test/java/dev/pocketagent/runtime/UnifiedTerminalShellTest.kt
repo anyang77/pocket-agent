@@ -9,6 +9,12 @@ class UnifiedTerminalShellTest {
         assertEquals("'a'\"'\"'b c'", UnifiedTerminalShell.quote("a'b c"))
     }
 
+    @Test fun promptKeepsWorkingPathAndPrivilegeMarkerWithoutUserOrHost() {
+        val rc = UnifiedTerminalShell.rc(emptyArray(), "/bin/bash", "/tmp/rc", null)
+        assertEquals(listOf("PS1='\\w\\\$ '"), rc.lineSequence().map { it.trim() }
+            .filter { it.startsWith("PS1=") }.toList())
+    }
+
     @Test fun elevationRebuildsEnvironmentWithoutExecPreload() {
         val rc = UnifiedTerminalShell.rc(arrayOf("HOME=/home/test", "PATH=/tools/bin:/system/bin",
             "LD_PRELOAD=/tools/lib/preload.so", "TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE=force"),
