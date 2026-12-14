@@ -66,22 +66,21 @@ internal fun StudioTemplateSheet(
     fun apply() {
         selected?.let { onApply(it.compose(values), studioTemplateSize(it.size, model)) }
     }
-    if (replace) AlertDialog(
+    if (replace) GlassAlertDialog(
         onDismissRequest = { replace = false },
         title = { Text("替换当前草稿？") },
         text = { Text("将用模板描述和推荐画幅替换当前草稿。不会生成图片，也不会修改已有作品。") },
         confirmButton = { TextButton(enabled = enabled, onClick = { replace = false; apply() }) { Text("替换草稿") } },
-        dismissButton = { TextButton(onClick = { replace = false }) { Text("保留草稿") } },
+        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("保留草稿") } },
     )
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassDialog(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("创作模板", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = onDismiss) { Text("关闭") }
+                TextButton(onClick = LocalGlassDismiss.current) { Text("关闭") }
             }
-            TabRow(selectedTabIndex = if (online) 1 else 0) {
-                Tab(selected = !online, onClick = { online = false }, text = { Text("本地配方") })
-                Tab(selected = online, onClick = { online = true }, text = { Text("在线提示词") })
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                LiquidSegments(listOf("本地配方", "在线提示词"), if (online) 1 else 0) { online = it == 1 }
             }
             if (online) {
                 onlineState.SaveableStateProvider("online-prompts") {
@@ -107,7 +106,7 @@ internal fun StudioTemplateSheet(
             }
             if (selected == null) {
                 item {
-                    OutlinedTextField(value = query, onValueChange = { query = it },
+                    GlassField(value = query, onValueChange = { query = it },
                         label = { Text("搜索用途、风格或模板") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                 }
@@ -115,7 +114,7 @@ internal fun StudioTemplateSheet(
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         (listOf("全部") + studioTemplates.map { it.category }.distinct()).forEach { label ->
-                            FilterChip(selected = category == label, onClick = { category = label }, label = { Text(label) })
+                            GlassChoice(selected = category == label, onClick = { category = label }, label = { Text(label) })
                         }
                     }
                 }
@@ -134,7 +133,7 @@ internal fun StudioTemplateSheet(
                 }
             } else {
                 items(selected.fields.indices.toList(), key = { it }) { index ->
-                    OutlinedTextField(
+                    GlassField(
                         value = values.getOrElse(index) { "" },
                         onValueChange = { text -> values = values.toMutableList().also { it[index] = text.take(2000) } },
                         label = { Text(selected.fields[index].label) },

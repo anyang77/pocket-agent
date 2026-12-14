@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -17,10 +18,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -38,8 +47,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import dev.pocketagent.data.ChatAttachment
+import dev.pocketagent.ui.theme.GlassPanel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -66,6 +75,7 @@ internal fun AgentComposer(
     onPauseQueue: () -> Unit,
     onCompactContext: () -> Unit,
     onComposerCommand: (String) -> Unit,
+    backdrop: DockBackdrop?,
 ) {
     var value by remember(state.currentConversationId) { mutableStateOf(TextFieldValue(state.agentInputDraft)) }
     LaunchedEffect(state.agentInputDraft) {
@@ -78,35 +88,62 @@ internal fun AgentComposer(
     DisposableEffect(Unit) { onDispose { onMentionQuery(null) } }
     val canSend = !state.agentAttachmentsLoading &&
         (value.text.isNotBlank() || state.agentAttachments.isNotEmpty())
-    val send = { if (canSend) onSend(value.text) }
-    val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val platformView = androidx.compose.ui.platform.LocalView.current
+    val send = {
+        if (canSend) {
+            platformView.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+            keyboard?.hide()
+            onSend(value.text)
+        }
+    }
+    val focusRequester = remember { FocusRequester() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4), onImages)
-    var commandsVisible by remember { mutableStateOf(false) }
+    var commandsVisible by remember(state.currentConversationId) { mutableStateOf(false) }
+    var restoreInputFocus by remember(state.currentConversationId) { mutableStateOf(false) }
     var confirmPlanExecution by remember(state.currentConversationId) { mutableStateOf(false) }
-    val commandSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    LaunchedEffect(commandsVisible, restoreInputFocus) {
+        if (!commandsVisible && restoreInputFocus) {
+            withFrameNanos { }
+            focusRequester.requestFocus()
+            keyboard?.show()
+            restoreInputFocus = false
+        }
+    }
+    val pickImages = {
+        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+    val insertMention = {
+        val pos = value.selection.min
+        val prefix = if (pos > 0 && !value.text[pos - 1].isWhitespace()) " @" else "@"
+        val text = value.text.replaceRange(pos, value.selection.max, prefix)
+        value = TextFieldValue(text, TextRange(pos + prefix.length))
+        onDraft(text)
+        restoreInputFocus = true
+    }
 
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AgentQueueDock(state, onRemoveQueued, onEditQueued, onSteerQueued, onResumeQueue, onPauseQueue)
         if (commandsVisible) {
-            ModalBottomSheet(
+            GlassDialog(
                 onDismissRequest = { commandsVisible = false },
-                sheetState = commandSheetState,
             ) {
+                val dismissCommands = LocalGlassDismiss.current
                 ComposerCommandPanel(
                     state = state,
+                    onAddImage = { dismissCommands(); pickImages() },
+                    onMentionFile = { dismissCommands(); insertMention() },
                     onCompact = {
-                        commandsVisible = false
+                        dismissCommands()
                         onCompactContext()
                     },
                     onCommand = { command ->
-                        commandsVisible = false
+                        dismissCommands()
                         if (command == "/goal") {
                             val draft = if (value.text.startsWith("/goal ")) value.text else "/goal ${value.text}"
                             value = TextFieldValue(draft, TextRange(draft.length))
                             onDraft(draft)
-                            focusRequester.requestFocus()
-                            keyboard?.show()
+                            restoreInputFocus = true
                         } else {
                             onComposerCommand(command)
                         }
@@ -115,7 +152,7 @@ internal fun AgentComposer(
             }
         }
         if (confirmPlanExecution && state.agentPlanToExecute != null && !state.agentRunning) {
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { confirmPlanExecution = false },
                 title = { Text("执行这份计划？") },
                 text = { Text("将退出只读规划模式，按当前执行权限实施上方计划。") },
@@ -125,7 +162,7 @@ internal fun AgentComposer(
                         onComposerCommand("/execute-plan")
                     }) { Text("确认执行") }
                 },
-                dismissButton = { TextButton(onClick = { confirmPlanExecution = false }) { Text("继续规划") } },
+                dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("继续规划") } },
             )
         }
         if (state.agentPlanMode) {
@@ -169,50 +206,99 @@ internal fun AgentComposer(
             }
         }
         if (state.agentAttachments.isNotEmpty()) AttachmentRow(state.agentAttachments, onRemoveAttachment)
-        Surface(shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            Column {
-                TextField(
+        GlassPanel(
+            modifier = Modifier.fillMaxWidth(),
+            radius = 28.dp,
+            elevation = 5.dp,
+            backdrop = backdrop,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                val colors = MaterialTheme.colorScheme
+                val inputStyle = MaterialTheme.typography.bodyLarge
+                BasicTextField(
                     value = value,
                     onValueChange = { value = it; onDraft(it.text) },
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                    placeholder = { Text(if (state.agentRunning) "补充任务，发送后加入队列…" else if (state.agentPlanMode) "描述任务，先分析并制定计划…" else "描述任务，@ 引用文件…") },
+                    minLines = 2,
                     maxLines = 5,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                        unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    ),
+                    textStyle = inputStyle.copy(color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                    singleLine = false,
+                    decorationBox = { innerTextField ->
+                        Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 5.dp)) {
+                            if (value.text.isEmpty()) {
+                                Text(
+                                    text = when {
+                                        state.agentRunning -> "补充任务…"
+                                        state.agentPlanMode -> "描述要规划的任务…"
+                                        else -> "描述任务，@ 引用文件…"
+                                    },
+                                    style = inputStyle,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
                 )
-                Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = {
-                        commandsVisible = true
-                    }) {
-                        Icon(Icons.Outlined.Add, "更多功能", Modifier.size(21.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { commandsVisible = true }, modifier = Modifier.size(48.dp)) {
+                        if (state.agentAttachmentsLoading) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Box(Modifier.size(34.dp).background(colors.surfaceContainerHighest, CircleShape),
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.Add, "附件和更多功能", Modifier.size(21.dp))
+                            }
+                        }
                     }
-                    IconButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        enabled = !state.agentAttachmentsLoading && state.agentAttachments.count { it.isImage } < 4) {
-                        Icon(Icons.Outlined.Image, "添加图片", Modifier.size(21.dp))
-                    }
-                    IconButton(onClick = {
-                        val pos = value.selection.start
-                        val prefix = if (pos > 0 && !value.text[pos - 1].isWhitespace()) " @" else "@"
-                        val text = value.text.replaceRange(value.selection.min, value.selection.max, prefix)
-                        value = TextFieldValue(text, TextRange(value.selection.min + prefix.length))
-                        onDraft(text)
-                        focusRequester.requestFocus()
-                        keyboard?.show()
-                    }) { Text("@", style = MaterialTheme.typography.titleMedium) }
-                    if (state.agentAttachmentsLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.weight(1f))
-                    if (state.agentRunning) IconButton(onClick = onStop) { Icon(Icons.Outlined.StopCircle, "停止任务") }
-                    FilledIconButton(onClick = send, enabled = canSend, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.Send, if (state.agentRunning) "加入队列" else "发送", Modifier.size(18.dp))
+                    if (state.agentRunning) {
+                        ComposerActionButton("停止任务", Icons.Outlined.StopCircle, accent = false, onClick = onStop)
+                    }
+                    if (!state.agentRunning || canSend) {
+                        ComposerActionButton(
+                            if (state.agentRunning) "加入队列" else "发送",
+                            Icons.Filled.ArrowUpward,
+                            accent = true,
+                            enabled = canSend,
+                            onClick = send,
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ComposerActionButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .87f else 1f, spring(), label = "composer action press")
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp), interactionSource = interaction) {
+        Box(
+            Modifier.size(34.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+                .background(if (accent && enabled) colors.primary else colors.surfaceContainerHighest, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, Modifier.size(20.dp), tint = when {
+                !enabled -> colors.onSurfaceVariant.copy(alpha = .54f)
+                accent -> colors.onPrimary
+                else -> colors.onSurface
+            })
         }
     }
 }
@@ -252,38 +338,36 @@ internal fun AttachmentRow(attachments: List<ChatAttachment>, onRemove: ((String
         }
     }
     preview?.let { attachment ->
-        Dialog(onDismissRequest = { preview = null }) {
-            Surface(shape = RoundedCornerShape(16.dp)) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(attachment.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(12.dp))
-                    if (attachment.isImage) AttachmentImage(attachment, Modifier.fillMaxWidth().heightIn(max = 480.dp), true)
-                    else {
-                        val content by produceState("读取中…", attachment.path) {
-                            value = withContext(Dispatchers.IO) { runCatching { java.io.File(attachment.path).readText() }.getOrDefault("附件已丢失") }
-                        }
-                        SelectionContainer { Text(content, Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(4.dp),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)) }
+        GlassDialog(onDismissRequest = { preview = null }) {
+            Column(Modifier.padding(16.dp)) {
+                Text(attachment.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(12.dp))
+                if (attachment.isImage) AttachmentImage(attachment, Modifier.fillMaxWidth().heightIn(max = 480.dp), true)
+                else {
+                    val content by produceState("读取中…", attachment.path) {
+                        value = withContext(Dispatchers.IO) { runCatching { java.io.File(attachment.path).readText() }.getOrDefault("附件已丢失") }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        if (attachment.isImage) TextButton(
-                            enabled = !saving && exportPath == null,
-                            onClick = {
-                                exportPath = attachment.path
-                                try {
-                                    saveImage.launch(attachment.name)
-                                } catch (error: Exception) {
-                                    exportPath = null
-                                    Toast.makeText(context, "无法打开保存位置：${error.message}", Toast.LENGTH_LONG).show()
-                                }
-                            },
-                        ) {
-                            Icon(Icons.Outlined.FileDownload, contentDescription = null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (saving) "保存中…" else "保存原图")
-                        }
-                        TextButton(onClick = { preview = null }) { Text("关闭") }
+                    SelectionContainer { Text(content, Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(4.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)) }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    if (attachment.isImage) TextButton(
+                        enabled = !saving && exportPath == null,
+                        onClick = {
+                            exportPath = attachment.path
+                            try {
+                                saveImage.launch(attachment.name)
+                            } catch (error: Exception) {
+                                exportPath = null
+                                Toast.makeText(context, "无法打开保存位置：${error.message}", Toast.LENGTH_LONG).show()
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Outlined.FileDownload, contentDescription = null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (saving) "保存中…" else "保存原图")
                     }
+                    TextButton(onClick = LocalGlassDismiss.current) { Text("关闭") }
                 }
             }
         }

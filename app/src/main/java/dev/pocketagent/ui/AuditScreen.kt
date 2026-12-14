@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,42 +26,24 @@ fun AuditScreen(
     modifier: Modifier = Modifier,
 ) {
     val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    Column(modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text("审计日志", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Agent、权限审批、文件、命令和终端操作",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                "${entries.size} 条",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-
+    LiquidWorkspace(modifier, header = { backdrop ->
+        WorkspaceToolbar("审计日志", "${entries.size} 条 · Agent、权限、文件与命令", backdrop = backdrop)
+    }) { chrome ->
         if (entries.isEmpty()) {
             Text(
                 "还没有审计记录",
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(chrome).padding(16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            return
+            return@LiquidWorkspace
         }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = 12.dp,
-                end = 12.dp,
+                start = 16.dp,
+                end = 16.dp,
+                top = chrome.calculateTopPadding() + 10.dp,
                 bottom = 16.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -76,7 +57,7 @@ fun AuditScreen(
 
 @Composable
 private fun AuditCard(entry: AuditEntry, time: String) {
-    Card {
+    WorkspaceGroup {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

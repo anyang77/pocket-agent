@@ -54,7 +54,7 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
     var viewSkill by remember { mutableStateOf<SkillInfo?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Agent 扩展", style = MaterialTheme.typography.titleSmall)
-        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+        WorkspaceGroup {
             Column {
                 ExtensionRow(Icons.Outlined.MenuBook, "技能", "${state.skills.count { it.enabled }} 项已启用") { panel = "技能"; actions.refresh() }
                 HorizontalDivider(Modifier.padding(start = 52.dp))
@@ -65,7 +65,7 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
         }
     }
     panel?.let { title ->
-        ModalBottomSheet(onDismissRequest = { panel = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        GlassDialog(onDismissRequest = { panel = null }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -93,9 +93,8 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
                             Switch(state.extensionSettings.subagentsEnabled, { actions.saveSettings(state.extensionSettings.copy(subagentsEnabled = it)) })
                         }
                         Text("最大并行数", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            (1..3).forEach { count -> FilterChip(state.extensionSettings.maxSubagents == count,
-                                { actions.saveSettings(state.extensionSettings.copy(maxSubagents = count)) }, label = { Text("$count") }) }
+                        LiquidSegments(listOf("1", "2", "3"), state.extensionSettings.maxSubagents - 1) { index ->
+                            actions.saveSettings(state.extensionSettings.copy(maxSubagents = index + 1))
                         }
                         Text("子代理使用当前模型，独立读取工作区；主 Agent 汇总结果并修改文件。每个子任务会消耗模型额度，可在对话中查看进度和停止。",
                             Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -164,21 +163,21 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
     if (importConfig) {
         var text by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
-        AlertDialog(onDismissRequest = { importConfig = false }, title = { Text("导入 MCP 配置") }, text = {
+        GlassAlertDialog(onDismissRequest = { importConfig = false }, title = { Text("导入 MCP 配置") }, text = {
             Column {
-                OutlinedTextField(text, { text = it; error = null }, Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                GlassField(text, { text = it; error = null }, Modifier.fillMaxWidth().heightIn(max = 300.dp),
                     placeholder = { Text("{\"mcpServers\": {\"服务名称\": {\"url\": \"https://…/mcp\"}}}") }, label = { Text("JSON 配置") })
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         }, confirmButton = { TextButton(onClick = {
             try { parseMcpConfig(text); actions.importServers(text); importConfig = false }
             catch (failure: Exception) { error = failure.message }
-        }, enabled = text.isNotBlank()) { Text("导入") } }, dismissButton = { TextButton(onClick = { importConfig = false }) { Text("取消") } })
+        }, enabled = text.isNotBlank()) { Text("导入") } }, dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
     }
     viewSkill?.let { skill ->
-        AlertDialog(onDismissRequest = { viewSkill = null }, title = { Text(skill.name) }, text = {
+        GlassAlertDialog(onDismissRequest = { viewSkill = null }, title = { Text(skill.name) }, text = {
             SelectionContainer { Text(skill.content, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall) }
-        }, confirmButton = { TextButton(onClick = { viewSkill = null }) { Text("关闭") } })
+        }, confirmButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("关闭") } })
     }
     if (newSkill || editSkill != null) SkillEditor(editSkill, { newSkill = false; editSkill = null },
         { id, name, description, content -> actions.saveSkill(id, name, description, content); newSkill = false; editSkill = null },
@@ -210,27 +209,26 @@ private fun McpServerEditor(config: McpServerConfig?, onDismiss: () -> Unit, onS
     var env by remember { mutableStateOf(JSONObject(config?.env.orEmpty()).toString(2)) }
     var error by remember { mutableStateOf<String?>(null) }
     var deleteConfirm by remember { mutableStateOf(false) }
-    if (deleteConfirm) AlertDialog(onDismissRequest = { deleteConfirm = false }, title = { Text("删除 MCP 服务？") },
+    if (deleteConfirm) GlassAlertDialog(onDismissRequest = { deleteConfirm = false }, title = { Text("删除 MCP 服务？") },
         text = { Text(name) }, confirmButton = { TextButton(onClick = { config?.let { onDelete(it.id) }; onDismiss() }) { Text("删除") } },
-        dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } })
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
+    GlassDialog(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (config == null) "添加 MCP 服务" else "编辑 MCP 服务", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("服务名称") }, singleLine = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(transport == "http", { transport = "http" }, label = { Text("HTTP") })
-                FilterChip(transport == "stdio", { transport = "stdio" }, label = { Text("本机 stdio") })
+            GlassField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("服务名称") }, singleLine = true)
+            LiquidSegments(listOf("HTTP", "本机 stdio"), if (transport == "http") 0 else 1) {
+                transport = if (it == 0) "http" else "stdio"
             }
             if (transport == "http") {
-                OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("MCP 地址") }, placeholder = { Text("https://example.com/mcp") }, singleLine = true)
-                OutlinedTextField(headers, { headers = it }, Modifier.fillMaxWidth(), label = { Text("请求头 JSON") }, maxLines = 4,
+                GlassField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("MCP 地址") }, placeholder = { Text("https://example.com/mcp") }, singleLine = true)
+                GlassField(headers, { headers = it }, Modifier.fillMaxWidth(), label = { Text("请求头 JSON") }, maxLines = 4,
                     visualTransformation = PasswordVisualTransformation())
                 Text("例如 {\"Authorization\":\"Bearer …\"}，加密保存在本机。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                OutlinedTextField(command, { command = it }, Modifier.fillMaxWidth(), label = { Text("命令") }, placeholder = { Text("npx 或 python") }, singleLine = true)
-                OutlinedTextField(args, { args = it }, Modifier.fillMaxWidth(), label = { Text("参数 JSON 数组") }, placeholder = { Text("[\"-y\", \"服务包名\"]") }, maxLines = 4)
-                OutlinedTextField(env, { env = it }, Modifier.fillMaxWidth(), label = { Text("环境变量 JSON") }, maxLines = 4,
+                GlassField(command, { command = it }, Modifier.fillMaxWidth(), label = { Text("命令") }, placeholder = { Text("npx 或 python") }, singleLine = true)
+                GlassField(args, { args = it }, Modifier.fillMaxWidth(), label = { Text("参数 JSON 数组") }, placeholder = { Text("[\"-y\", \"服务包名\"]") }, maxLines = 4)
+                GlassField(env, { env = it }, Modifier.fillMaxWidth(), label = { Text("环境变量 JSON") }, maxLines = 4,
                     visualTransformation = PasswordVisualTransformation())
                 Text("使用内置 Termux 环境运行，所需服务包请先安装。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -255,16 +253,16 @@ private fun SkillEditor(skill: SkillInfo?, onDismiss: () -> Unit, onSave: (Strin
     var content by remember { mutableStateOf(skill?.content.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     var deleteConfirm by remember { mutableStateOf(false) }
-    if (deleteConfirm) AlertDialog(onDismissRequest = { deleteConfirm = false }, title = { Text("删除技能？") }, text = { Text(name) },
+    if (deleteConfirm) GlassAlertDialog(onDismissRequest = { deleteConfirm = false }, title = { Text("删除技能？") }, text = { Text(name) },
         confirmButton = { TextButton(onClick = { skill?.let { onDelete(it.id) }; onDismiss() }) { Text("删除") } },
-        dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } })
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
+    GlassDialog(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (skill == null) "创建技能" else if (skill.source.isNotBlank()) "管理仓库技能" else "编辑技能", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名称") }, placeholder = { Text("my-workflow") }, singleLine = true, readOnly = skill?.source?.isNotBlank() == true)
-            OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text("适用场景") }, maxLines = 3, readOnly = skill?.source?.isNotBlank() == true)
-            OutlinedTextField(content, { content = it }, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp), label = { Text("技能内容 · Markdown") }, maxLines = 12, readOnly = skill?.source?.isNotBlank() == true)
+            GlassField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名称") }, placeholder = { Text("my-workflow") }, singleLine = true, readOnly = skill?.source?.isNotBlank() == true)
+            GlassField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text("适用场景") }, maxLines = 3, readOnly = skill?.source?.isNotBlank() == true)
+            GlassField(content, { content = it }, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp), label = { Text("技能内容 · Markdown") }, maxLines = 12, readOnly = skill?.source?.isNotBlank() == true)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             if (skill?.source.isNullOrBlank()) Button(onClick = {
                 if (!Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}").matches(name)) error = "名称使用 1–64 位字母、数字、短横线或下划线"

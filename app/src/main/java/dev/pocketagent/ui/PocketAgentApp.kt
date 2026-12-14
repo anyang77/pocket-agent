@@ -7,12 +7,22 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.ui.unit.offset
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,26 +34,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,7 +49,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import dev.pocketagent.ui.theme.glassBackdrop
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -59,7 +60,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.pocketagent.runtime.AgentForegroundService
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PocketAgentApp(viewModel: AppViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -241,8 +242,26 @@ fun PocketAgentApp(viewModel: AppViewModel) {
         )
     }
 
+    BackHandler(enabled = !state.imageStudioMode && state.tab != AppTab.AGENT) {
+        viewModel.selectTab(AppTab.AGENT)
+    }
+    val dockOverlaysContent = !state.imageStudioMode && (state.tab == AppTab.SETTINGS || state.tab == AppTab.GIT ||
+        (state.tab == AppTab.FILES && state.activeFile == null))
+    val chat = !state.imageStudioMode && state.tab == AppTab.AGENT
+    val dockBackdrop = rememberDockBackdrop(wallpaper = chat)
+    val layoutDirection = LocalLayoutDirection.current
+    // Chat, editor and terminal reserve the dock's space. Sample a separate background
+    // sibling there, not the Scaffold (which would contain the dock itself).
+    if (chat) {
+        // Root-sized wallpaper stays fixed when the keyboard resizes the chat viewport.
+        Box(Modifier.fillMaxSize().then(glassBackdrop(dockBackdrop)))
+    } else if (!dockOverlaysContent && !state.imageStudioMode) {
+        Box(Modifier.fillMaxSize().captureDockBackdrop(dockBackdrop).then(glassBackdrop()))
+    }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize().then(if (dockOverlaysContent || state.imageStudioMode) glassBackdrop() else Modifier),
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             // This slot always emits a layout, even when a page owns its toolbar.
             // Scaffold therefore uses its height instead of adding the top system inset.
@@ -263,81 +282,32 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                         )
                     }
                 }
-                // Files and terminal own their toolbars; the editor uses the whole workspace.
-                if (!state.imageStudioMode && state.tab != AppTab.FILES && state.tab != AppTab.TERMINAL) {
-                    TopAppBar(
-                        expandedHeight = 52.dp,
-                        // The parent owns system insets, including above the error banner.
-                        windowInsets = WindowInsets(0, 0, 0, 0),
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                        ),
-                        actions = {
-                            TextButton(onClick = { viewModel.setImageStudioMode(!state.imageStudioMode) }) {
-                                Text(if (state.imageStudioMode) "切回编码" else "生图模式")
-                            }
-                        },
-                        title = {
-                            Text(
-                                if (state.imageStudioMode) "创作模式" else when (state.tab) {
-                                    AppTab.AGENT -> "Agent"
-                                    AppTab.GIT -> "Git"
-                                    AppTab.SETTINGS -> "设置"
-                                    else -> "CodeMate"
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                        },
-                    )
-                }
             }
         },
         bottomBar = {
-            if (!state.imageStudioMode) NavigationBar(
-                modifier = Modifier.navigationBarsPadding().height(64.dp),
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-            ) {
-                NavigationBarItem(
-                    selected = state.tab == AppTab.FILES,
-                    onClick = { viewModel.selectTab(AppTab.FILES) },
-                    icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
-                    label = { Text("文件") },
-                )
-                NavigationBarItem(
-                    selected = state.tab == AppTab.AGENT,
-                    onClick = { viewModel.selectTab(AppTab.AGENT) },
-                    icon = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null) },
-                    label = { Text("Agent") },
-                )
-                NavigationBarItem(
-                    selected = state.tab == AppTab.GIT,
-                    onClick = { viewModel.selectTab(AppTab.GIT) },
-                    icon = { Icon(Icons.Outlined.AccountTree, contentDescription = null) },
-                    label = { Text("Git") },
-                )
-                NavigationBarItem(
-                    selected = state.tab == AppTab.TERMINAL,
-                    onClick = { viewModel.selectTab(AppTab.TERMINAL) },
-                    icon = { Icon(Icons.Outlined.Code, contentDescription = null) },
-                    label = { Text("终端") },
-                )
-                NavigationBarItem(
-                    selected = state.tab == AppTab.SETTINGS,
-                    onClick = { viewModel.selectTab(AppTab.SETTINGS) },
-                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                    label = { Text("设置") },
-                )
+            if (!state.imageStudioMode) {
+                ImeAwareWorkspaceDock(state.tab, dockBackdrop, viewModel::selectTab)
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
+        val dockClearance = if (dockOverlaysContent) innerPadding.calculateBottomPadding() else 0.dp
+        val pagePadding = if (!dockOverlaysContent) innerPadding else PaddingValues(
+            start = innerPadding.calculateStartPadding(layoutDirection),
+            top = innerPadding.calculateTopPadding(),
+            end = innerPadding.calculateEndPadding(layoutDirection),
+        )
+        val listPageModifier = Modifier.fillMaxSize().padding(pagePadding)
+            .consumeWindowInsets(innerPadding).workspaceKeyboard()
+            .captureDockBackdrop(dockBackdrop.takeIf { dockOverlaysContent })
         if (state.imageStudioMode) {
-            ImageStudioScreen(state, viewModel.imageStudio, Modifier.padding(innerPadding), onExit = { viewModel.setImageStudioMode(false) })
+            ImageStudioScreen(state, viewModel.imageStudio,
+                Modifier.padding(innerPadding).consumeWindowInsets(innerPadding),
+                onExit = { viewModel.setImageStudioMode(false) })
         } else when (state.tab) {
             AppTab.AGENT -> AgentScreen(
                 state = state,
+                wallpaper = dockBackdrop,
                 onSend = viewModel::sendChat,
                 onInputDraftChange = viewModel::updateAgentInputDraft,
                 onStopAgent = viewModel::stopAgent,
@@ -352,6 +322,7 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                 onResumeQueue = viewModel::resumePromptQueue,
                 onPauseQueue = viewModel::pausePromptQueue,
                 onNewConversation = viewModel::newConversation,
+                onOpenImageStudio = { viewModel.setImageStudioMode(true) },
                 onModelSelected = viewModel::selectModel,
                 onProfileSelected = viewModel::selectModelProfile,
                 onReasoningEffortSelected = viewModel::selectReasoningEffort,
@@ -376,7 +347,8 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding),
+                    .consumeWindowInsets(innerPadding)
+                    .workspaceKeyboard(),
             )
             AppTab.FILES -> {
                 val editorState = state
@@ -401,10 +373,8 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                     onRenameEntry = viewModel::renameWorkspaceEntry,
                     onDeleteEntry = viewModel::deleteWorkspaceEntry,
                     onOpenWorkspacePicker = viewModel::openWorkspacePicker,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .consumeWindowInsets(innerPadding),
+                    modifier = listPageModifier,
+                    dockClearance = dockClearance,
                 )
             }
             AppTab.GIT -> GitScreen(
@@ -433,9 +403,8 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                 onLoadCloneBranches = viewModel::loadGitCloneBranches,
                 onSwitchRepository = viewModel::switchManagedRepository,
                 onRemoveRepository = viewModel::removeManagedRepository,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                modifier = listPageModifier,
+                dockClearance = dockClearance,
             )
             AppTab.TERMINAL -> TerminalScreen(
                 state = state,
@@ -444,7 +413,8 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding),
+                    .consumeWindowInsets(innerPadding)
+                    .workspaceKeyboard(),
             )
             AppTab.SETTINGS -> SettingsScreen(
                 state = state,
@@ -463,11 +433,61 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                     viewModel::removeMcpServer, viewModel::importMcpConfig, viewModel::testMcpServer,
                     { kind, source, query, more -> viewModel.browseCatalog(kind, source, query, more) }, viewModel::refreshCatalog, viewModel::inspectCatalogSkill, viewModel::installCatalogSkill, viewModel::inspectCatalogServer, viewModel::readCatalogDocument,
                 ),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                modifier = listPageModifier,
+                dockClearance = dockClearance,
             )
         }
+    }
+}
+
+/** Offset only the part of the keyboard that replaces content rather than the fixed dock. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Modifier.workspaceKeyboard(): Modifier {
+    val ime = WindowInsets.ime
+    val navigation = WindowInsets.navigationBars
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    return layout { measurable, constraints ->
+        val nav = navigation.getBottom(this)
+        val height = nav + GlassDockChromeHeight.roundToPx()
+        val bottom = ime.getBottom(this)
+        val fraction = dockCoverage(bottom, nav, height, source.getBottom(this), target.getBottom(this))
+        val lift = keyboardLift(bottom, nav, height, fraction).coerceAtMost(constraints.maxHeight)
+        val page = measurable.measure(constraints.offset(vertical = -lift))
+        layout(page.width, page.height + lift) { page.place(0, 0) }
+    }
+}
+
+/** Keep Scaffold's measured slot fixed. Only placement reads the animated keyboard inset. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ImeAwareWorkspaceDock(tab: AppTab, backdrop: DockBackdrop?, onSelect: (AppTab) -> Unit) {
+    val ime = WindowInsets.ime
+    val navigation = WindowInsets.navigationBars
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    Box(Modifier.fillMaxWidth().layout { measurable, constraints ->
+        val dock = measurable.measure(constraints)
+        val density = this
+        layout(dock.width, dock.height) {
+            val nav = navigation.getBottom(density)
+            val bottom = ime.getBottom(density)
+            val covered = dockCoverage(bottom, nav, dock.height, source.getBottom(density), target.getBottom(density))
+            // Follow the shrinking gap between the page and the IME without moving the hit box
+            // over the editor. Hide completely behind the keyboard at the end of its travel.
+            if (covered < 1f) {
+                val lift = keyboardLift(bottom, nav, dock.height, covered)
+                dock.placeWithLayer(0, -lift) {
+                    translationY = covered * size.height * .12f
+                    scaleX = 1f - covered * .08f
+                    scaleY = 1f - covered * .18f
+                    alpha = 1f - covered * covered * (3f - 2f * covered)
+                }
+            }
+        }
+    }) {
+        GlassNavigation(tab, backdrop, onSelect)
     }
 }
 
@@ -485,8 +505,9 @@ private fun FileAccessPermissionGate(
     Surface(
         modifier = Modifier
             .fillMaxSize()
+            .then(glassBackdrop())
             .windowInsetsPadding(WindowInsets.safeDrawing),
-        color = MaterialTheme.colorScheme.background,
+        color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
         Column(

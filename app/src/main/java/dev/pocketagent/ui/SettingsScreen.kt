@@ -2,7 +2,6 @@ package dev.pocketagent.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -10,12 +9,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,12 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.key
@@ -46,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
@@ -70,6 +66,7 @@ fun SettingsScreen(
     promptActions: PromptPresetActions,
     extensionActions: ExtensionActions,
     modifier: Modifier = Modifier,
+    dockClearance: Dp = 0.dp,
 ) {
     var editProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     var showNewProfile by rememberSaveable { mutableStateOf(false) }
@@ -77,7 +74,7 @@ fun SettingsScreen(
 
     deleteProfileId?.let { profileId ->
         val profile = state.modelProfiles.firstOrNull { it.id == profileId }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { deleteProfileId = null },
             title = { Text("删除模型配置？") },
             text = {
@@ -101,7 +98,7 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteProfileId = null }) {
+                TextButton(onClick = LocalGlassDismiss.current) {
                     Text("取消")
                 }
             },
@@ -131,70 +128,64 @@ fun SettingsScreen(
         }
     }
 
+    LiquidWorkspace(modifier, header = { WorkspaceToolbar(title = "设置", backdrop = it) }) { chrome ->
+        SettingsList(state, chrome.calculateTopPadding(), dockClearance, onProfileSelected,
+            onThemePreferenceChanged, promptActions, extensionActions,
+            onCreate = { showNewProfile = true }, onEdit = { editProfileId = it })
+    }
+}
+
+@Composable
+private fun SettingsList(
+    state: AppUiState,
+    top: Dp,
+    dockClearance: Dp,
+    onProfileSelected: (String) -> Unit,
+    onThemePreferenceChanged: (ThemePreference) -> Unit,
+    promptActions: PromptPresetActions,
+    extensionActions: ExtensionActions,
+    onCreate: () -> Unit,
+    onEdit: (String) -> Unit,
+) {
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top + 8.dp, bottom = 12.dp + dockClearance),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("外观", style = MaterialTheme.typography.titleSmall)
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surface,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ThemeChoice(
-                            modifier = Modifier.weight(1f), label = "跟随系统",
-                            selected = state.themePreference == ThemePreference.SYSTEM,
-                            onClick = { onThemePreferenceChanged(ThemePreference.SYSTEM) },
-                        )
-                        ThemeChoice(
-                            modifier = Modifier.weight(1f), label = "浅色",
-                            selected = state.themePreference == ThemePreference.LIGHT,
-                            onClick = { onThemePreferenceChanged(ThemePreference.LIGHT) },
-                        )
-                        ThemeChoice(
-                            modifier = Modifier.weight(1f), label = "深色",
-                            selected = state.themePreference == ThemePreference.DARK,
-                            onClick = { onThemePreferenceChanged(ThemePreference.DARK) },
-                        )
-                    }
-                }
-            }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("模型配置", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { showNewProfile = true }) {
+                    TextButton(onClick = onCreate) {
                         Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
                         Text("新建")
                     }
                 }
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surface,
-                ) {
+                WorkspaceGroup {
                     Column {
                         state.modelProfiles.forEachIndexed { index, profile ->
                             val selected = profile.id == state.activeProfileId
                             Row(
                                 modifier = Modifier.fillMaxWidth()
-                                    .clickable { onProfileSelected(profile.id) }
-                                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                                    .clickable(onClickLabel = "切换到${profile.name}") { onProfileSelected(profile.id) }
+                                    .semantics { this.selected = selected }
+                                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(
-                                    Icons.Outlined.Check, if (selected) "当前配置" else null,
-                                    Modifier.size(18.dp),
-                                    tint = if (selected) MaterialTheme.colorScheme.primary
-                                        else androidx.compose.ui.graphics.Color.Transparent,
-                                )
+                                Surface(
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .16f)
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = .055f),
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Icon(
+                                        if (selected) Icons.Outlined.Check else Icons.Outlined.Tune,
+                                        if (selected) "当前配置" else null,
+                                        Modifier.padding(7.dp).size(17.dp),
+                                        tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(profile.name, style = MaterialTheme.typography.bodyMedium)
                                     Text(
@@ -205,26 +196,29 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                IconButton(onClick = { editProfileId = profile.id }) {
+                                IconButton(onClick = { onEdit(profile.id) }) {
                                     Icon(Icons.Outlined.Edit, "编辑 ${profile.name}", Modifier.size(20.dp))
                                 }
                             }
                             if (index < state.modelProfiles.lastIndex) {
                                 HorizontalDivider(
-                                    modifier = Modifier.padding(start = 46.dp),
+                                    modifier = Modifier.padding(start = 59.dp),
                                     color = MaterialTheme.colorScheme.outlineVariant,
                                 )
                             }
                         }
                     }
                 }
-                Text(
-                    "点选切换配置，点击编辑可重命名或修改连接设置。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 state.modelsError?.let { error ->
                     Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("外观", style = MaterialTheme.typography.titleSmall)
+                LiquidSegments(listOf("跟随系统", "浅色", "深色"), state.themePreference.ordinal) {
+                    onThemePreferenceChanged(ThemePreference.entries[it])
                 }
             }
         }
@@ -240,30 +234,6 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-@Composable
-private fun ThemeChoice(
-    modifier: Modifier,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 36.dp),
-        shape = MaterialTheme.shapes.small,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer
-            else androidx.compose.ui.graphics.Color.Transparent,
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-    ) {
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-                .semantics { this.selected = selected },
-            contentAlignment = Alignment.Center,
-        ) { Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     }
 }
 
@@ -304,10 +274,8 @@ private fun ModelProfileEditor(
         updated.apiKey.isNotBlank() && updated.allowsModel(updated.model)))
     val save = { scope.launch { if (onSave(name.trim(), updated)) onDismiss() } }
 
-    ModalBottomSheet(
+    GlassDialog(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
@@ -317,9 +285,9 @@ private fun ModelProfileEditor(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isNew) "新建模型配置" else "编辑模型配置", modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "关闭配置") }
+                IconButton(onClick = LocalGlassDismiss.current) { Icon(Icons.Outlined.Close, "关闭配置") }
             }
-            OutlinedTextField(
+            GlassField(
                 value = name, onValueChange = { name = it; nameEdited = true },
                 modifier = Modifier.fillMaxWidth(), label = { Text("配置名称") }, singleLine = true,
             )
@@ -335,7 +303,7 @@ private fun ModelProfileEditor(
                 Text("上下文窗口", style = MaterialTheme.typography.titleSmall)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(CONTEXT_WINDOW_OPTIONS) { option ->
-                        FilterChip(
+                        GlassChoice(
                             selected = contextWindow == option,
                             onClick = { contextWindow = option },
                             label = { Text(formatContextWindow(option)) },
@@ -350,16 +318,13 @@ private fun ModelProfileEditor(
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("可选思考等级", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !customEffortsEnabled,
-                        onClick = { customEffortsEnabled = false }, label = { Text("自动识别") })
-                    FilterChip(selected = customEffortsEnabled,
-                        onClick = { customEffortsEnabled = true }, label = { Text("自定义组合") })
+                LiquidSegments(listOf("自动识别", "自定义组合"), if (customEffortsEnabled) 1 else 0) {
+                    customEffortsEnabled = it == 1
                 }
                 if (customEffortsEnabled) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(dev.pocketagent.agent.ReasoningEffortSupport.selectable(emptyList())) { effort ->
-                            FilterChip(selected = effort in selectedEfforts,
+                            GlassChoice(selected = effort in selectedEfforts,
                                 onClick = {
                                     selectedEfforts = ArrayList(if (effort in selectedEfforts)
                                         selectedEfforts - effort else selectedEfforts + effort)
@@ -391,14 +356,14 @@ private fun ModelProfileEditor(
         }
     }
     if (confirmOrigin) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { confirmOrigin = false },
             title = { Text("向新站点使用原 API Key？") },
             text = { Text("保存后将使用原 API Key 访问 ${updated.baseUrl.trim()}。仅在信任该地址时继续。") },
             confirmButton = {
                 TextButton(onClick = { confirmOrigin = false; save() }) { Text("确认保存") }
             },
-            dismissButton = { TextButton(onClick = { confirmOrigin = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
         )
     }
 }

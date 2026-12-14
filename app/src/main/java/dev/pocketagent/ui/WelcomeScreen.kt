@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.pocketagent.ui.theme.glassBackdrop
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,8 +78,8 @@ fun WelcomeScreen(onContinue: () -> Unit) {
     }
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize().then(glassBackdrop()),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
         Column(
@@ -237,11 +238,7 @@ private fun WelcomeSection(
 
 @Composable
 private fun WelcomeAgreementNotice() {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(10.dp),
-    ) {
+    WorkspaceGroup {
         Text(
             "继续下一步将视为你已阅读并同意以上应用用途、使用须知和数据与隐私说明。",
             modifier = Modifier.padding(14.dp),
@@ -265,9 +262,8 @@ private fun WelcomeActionBar(
         else -> "已阅读，可以继续"
     }
 
-    Surface(color = MaterialTheme.colorScheme.background) {
+    WorkspaceGroup(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
         Column {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -301,7 +297,7 @@ private fun WelcomeActionBar(
                     contentPadding = PaddingValues(horizontal = 15.dp),
                 ) {
                     Text(
-                        if (secondsRemaining > 0) "${secondsRemaining} 秒" else "继续",
+                        "继续",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                     )

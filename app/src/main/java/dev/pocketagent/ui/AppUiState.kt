@@ -48,6 +48,8 @@ enum class AgentTurnPhase {
     STOPPED,
 }
 
+internal const val NEW_CONVERSATION_GREETING = "新对话已开始。可以让我检查项目、改代码并运行测试。"
+
 data class ChatEntry(
     val id: Long,
     val role: ChatRole,

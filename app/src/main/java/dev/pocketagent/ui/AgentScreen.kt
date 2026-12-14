@@ -10,23 +10,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material3.Scaffold
+import dev.pocketagent.ui.theme.GlassPanel
+import dev.pocketagent.ui.theme.liquidGlass
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -45,38 +46,39 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -101,17 +103,20 @@ import dev.pocketagent.agent.AgentPlanStep
 import dev.pocketagent.data.AgentGoal
 import dev.pocketagent.data.ConversationSummary
 import dev.pocketagent.data.GoalPhase
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val ConversationMaxWidth = 720.dp
+private val ConversationGutter = 16.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AgentScreen(
+internal fun AgentScreen(
     state: AppUiState,
+    wallpaper: DockBackdrop?,
     onSend: (String) -> Unit,
     onInputDraftChange: (String) -> Unit,
     onStopAgent: () -> Unit,
@@ -126,6 +131,7 @@ fun AgentScreen(
     onResumeQueue: () -> Unit,
     onPauseQueue: () -> Unit,
     onNewConversation: () -> Unit,
+    onOpenImageStudio: () -> Unit,
     onModelSelected: (String) -> Unit,
     onProfileSelected: (String) -> Unit,
     onReasoningEffortSelected: (String) -> Unit,
@@ -149,13 +155,17 @@ fun AgentScreen(
 ) {
     var historyVisible by rememberSaveable { mutableStateOf(false) }
     var inheritanceVisible by rememberSaveable { mutableStateOf(false) }
+    var deleteHistoryId by rememberSaveable { mutableStateOf<Long?>(null) }
     var promptManagerVisible by rememberSaveable { mutableStateOf(false) }
-    var autoFollow by rememberSaveable { mutableStateOf(true) }
-    val listState = rememberLazyListState()
+    val listState = key(state.currentConversationId) { rememberLazyListState() }
     val coroutineScope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val lastEntry = state.chat.lastOrNull()
-    val bottomAnchorIndex = state.chat.size
+    val messages = remember(state.chat) {
+        state.chat.filterNot {
+            it.role == ChatRole.ASSISTANT && !it.pending && it.content == NEW_CONVERSATION_GREETING &&
+                it.attachments.isEmpty() && it.activities.isEmpty() && it.error == null
+        }
+    }
+    val lastEntry = messages.lastOrNull()
     val latestUsageEntry = state.chat.asReversed()
         .firstOrNull { it.role == ChatRole.ASSISTANT && it.lastRequestUsage != null }
     val latestRequestUsage = latestUsageEntry?.lastRequestUsage
@@ -169,38 +179,36 @@ fun AgentScreen(
         state.settings.contextWindow,
     )
 
-    LaunchedEffect(listState, bottomAnchorIndex) {
+    val latestUserEntryId = remember(messages) { messages.latestUserEntryId() }
+    val follow = remember(listState) { ChatTailFollowState(latestUserEntryId) }
+    val hasMessages by rememberUpdatedState(messages.isNotEmpty())
+    val historyDrag = remember(listState, follow) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && listState.canScrollBackward) {
+                    follow.onDragTowardHistory()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    LaunchedEffect(follow, latestUserEntryId) { follow.onMessagesChanged(latestUserEntryId) }
+
+    LaunchedEffect(listState, follow) {
+        // Observe the measured tail, not text lengths. IME resizing, streaming Markdown,
+        // image loading and tool cards can all move it without appending an item.
         snapshotFlow {
             val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()
-            val atBottom = lastVisible?.index == bottomAnchorIndex &&
-                lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + 4
-            listState.isScrollInProgress to atBottom
-        }.collectLatest { (scrolling, atBottom) ->
-            if (atBottom) autoFollow = true
-            if (scrolling && !atBottom) autoFollow = false
-        }
-    }
-
-    LaunchedEffect(
-        state.chat.size,
-        lastEntry?.content?.length,
-        lastEntry?.attachments?.size,
-        lastEntry?.activities?.size,
-        lastEntry?.activities?.lastOrNull()?.success,
-        lastEntry?.activities?.lastOrNull()?.result?.length,
-        state.agentStatus,
-    ) {
-        if (lastEntry?.role == ChatRole.USER) autoFollow = true
-        if (autoFollow && state.chat.isNotEmpty()) {
-            listState.scrollToItem(bottomAnchorIndex)
-        }
-    }
-
-    LaunchedEffect(state.currentConversationId) {
-        autoFollow = true
-        if (state.chat.isNotEmpty()) {
-            listState.scrollToItem(bottomAnchorIndex)
+            val atBottom = !listState.canScrollForward && layout.visibleItemsInfo.lastOrNull()?.key == CHAT_BOTTOM_ANCHOR
+            val canAdjust = hasMessages && layout.totalItemsCount > 0 && !listState.isScrollInProgress
+            // Keep the measured layout in the observation: two successive streaming layouts can
+            // both be off the bottom, even when a scroll request was applied between them.
+            layout to ChatTailLayout(canAdjust, atBottom, follow.enabled, layout.totalItemsCount - 1)
+        }.collect { (layout, tail) ->
+            if (layout !== listState.layoutInfo || listState.isScrollInProgress) return@collect
+            if (tail.canAdjust && tail.atBottom) follow.resume()
+            if (follow.enabled) tail.scrollTarget?.let { listState.requestScrollToItem(it) }
         }
     }
 
@@ -218,15 +226,15 @@ fun AgentScreen(
     }
 
     state.pendingResumeDeepId?.let { deepId ->
-        AlertDialog(onDismissRequest = { onSend("/resume-cancel") },
+        GlassAlertDialog(onDismissRequest = { onSend("/resume-cancel") },
             title = { Text("继承并替换当前对话？") },
             text = { Text("当前消息、待执行队列和草稿将被清除并载入源会话的上下文。源会话不受影响，本对话继续使用当前模型。") },
             confirmButton = { TextButton(onClick = { onSend("/resume-confirm $deepId") }) { Text("确认替换并继承") } },
-            dismissButton = { TextButton(onClick = { onSend("/resume-cancel") }) { Text("取消") } })
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
     }
 
     state.pendingApproval?.let { pending ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = onDenyPending,
             title = { Text(pending.title) },
             text = {
@@ -262,7 +270,8 @@ fun AgentScreen(
     if (historyVisible || inheritanceVisible) {
         val inheriting = inheritanceVisible
         fun closeHistory() { historyVisible = false; inheritanceVisible = false }
-        ModalBottomSheet(onDismissRequest = { closeHistory() }, sheetState = sheetState) {
+        GlassDialog(onDismissRequest = { closeHistory() }) {
+            val dismissHistory = LocalGlassDismiss.current
             ConversationHistory(
                 conversations = if (inheriting) state.conversations.filter {
                     it.id != state.currentConversationId && it.deepId.isNotBlank()
@@ -271,57 +280,122 @@ fun AgentScreen(
                 runningIds = state.runningConversationIds,
                 inheriting = inheriting,
                 onSelect = { conversation ->
-                    closeHistory()
+                    dismissHistory()
                     if (inheriting) onSend("/resume ${conversation.deepId}")
                     else onSelectConversation(conversation.id)
                 },
-                onDelete = onDeleteConversation,
+                onDelete = { deleteHistoryId = it },
             )
+            state.conversations.firstOrNull { it.id == deleteHistoryId }?.let { target ->
+                GlassAlertDialog(
+                    onDismissRequest = { deleteHistoryId = null },
+                    title = { Text("删除这条对话？") },
+                    text = { Text("将删除「${target.title}」的聊天记录，不会删除工作区文件。") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            deleteHistoryId = null
+                            onDeleteConversation(target.id)
+                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    },
+                    dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
+                )
+            }
         }
     }
 
-    Column(
-        modifier = modifier
-            .imePadding()
-            .padding(horizontal = 13.dp),
-    ) {
-        AgentHeaderBar(
-            state = state,
-            permissions = state.permissions,
-            onPermissionsChanged = onPermissionsChanged,
-            contextLimit = contextLimit,
-            contextTokens = state.agentContextTokens,
-            tokensPerSecond = state.agentTokensPerSecond,
-            latestRequestUsage = latestRequestUsage,
-            taskUsage = taskUsage,
-            sessionUsage = sessionUsage,
-            onModelSelected = onModelSelected,
-            onProfileSelected = onProfileSelected,
-            onReasoningEffortSelected = onReasoningEffortSelected,
-            onRefreshModels = onRefreshModels,
-            onPromptSelected = { id -> coroutineScope.launch { promptActions.select(id) } },
-            onManagePrompts = { promptManagerVisible = true },
-            onNewConversation = onNewConversation,
-            onInheritConversation = { inheritanceVisible = true },
-            onOpenHistory = { historyVisible = true },
-            onOpenWorkspacePicker = onOpenWorkspacePicker,
-        )
+    // Two one-way passes: messages refract the fixed light field, then the chrome
+    // refracts the moving list. Never sample the header or composer recursively.
+    val conversation = rememberDockBackdrop(underlay = wallpaper)
+    Scaffold(
+        modifier = modifier,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        topBar = {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                GlassPanel(
+                    modifier = Modifier.widthIn(max = ConversationMaxWidth).fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    radius = 26.dp, backdrop = conversation,
+                ) {
+                    AgentHeaderBar(
+                        state = state,
+                        permissions = state.permissions,
+                        onPermissionsChanged = onPermissionsChanged,
+                        contextLimit = contextLimit,
+                        contextTokens = state.agentContextTokens,
+                        tokensPerSecond = state.agentTokensPerSecond,
+                        latestRequestUsage = latestRequestUsage,
+                        taskUsage = taskUsage,
+                        sessionUsage = sessionUsage,
+                        onModelSelected = onModelSelected,
+                        onProfileSelected = onProfileSelected,
+                        onReasoningEffortSelected = onReasoningEffortSelected,
+                        onRefreshModels = onRefreshModels,
+                        onPromptSelected = { id -> coroutineScope.launch { promptActions.select(id) } },
+                        onManagePrompts = { promptManagerVisible = true },
+                        onNewConversation = onNewConversation,
+                        onInheritConversation = { inheritanceVisible = true },
+                        onOpenHistory = { historyVisible = true },
+                        onOpenImageStudio = onOpenImageStudio,
+                        onOpenWorkspacePicker = onOpenWorkspacePicker,
+                    )
+                }
+            }
+        },
+        bottomBar = {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                Column(Modifier.widthIn(max = ConversationMaxWidth).fillMaxWidth().padding(horizontal = 12.dp)) {
+                    state.agentGoal?.let { goal ->
+                        GoalDockBar(
+                            goal = goal,
+                            running = state.agentRunning,
+                            onPause = onPauseGoal,
+                            onResume = onResumeGoal,
+                            onClear = onClearGoal,
+                        )
+                    }
+
+                    SubagentDock(state.subagentTasks, onStopSubagent)
+                    AgentComposer(
+                        state, onInputDraftChange, onSend, onStopAgent, onImages, onMentionQuery,
+                        onFileAttachment, onRemoveAttachment, onRemoveQueued, onEditQueued,
+                        onSteerQueued, onResumeQueue, onPauseQueue,
+                        onCompactContext = onCompactContext,
+                        onComposerCommand = onComposerCommand,
+                        backdrop = conversation,
+                    )
+                }
+            }
+        },
+    ) { chrome ->
 
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .selectableGroup(),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.widthIn(max = ConversationMaxWidth).fillMaxSize()
+                    .then(if (conversation == null) Modifier.padding(chrome) else Modifier.captureDockBackdrop(conversation))
+                    .nestedScroll(historyDrag),
+                contentPadding = PaddingValues(
+                    start = ConversationGutter, end = ConversationGutter,
+                    top = 10.dp + if (conversation == null) 0.dp else chrome.calculateTopPadding(),
+                    bottom = 8.dp + if (conversation == null) 0.dp else chrome.calculateBottomPadding(),
+                ),
+                verticalArrangement = if (messages.isEmpty()) Arrangement.Center else Arrangement.spacedBy(14.dp),
             ) {
-                items(state.chat, key = { it.id }) { entry ->
+                if (messages.isEmpty()) item(key = "workspace-intro") {
+                    ConversationStart(
+                        workspacePath = state.workspacePath,
+                        onUsePrompt = onInputDraftChange.takeIf { state.agentInputDraft.isBlank() && !state.agentRunning },
+                    )
+                }
+                items(messages, key = { it.id }) { entry ->
                     ChatBubble(
+                        wallpaper = wallpaper,
                         entry = entry,
                         liveStatus = if (entry.id == lastEntry?.id && entry.pending) {
                             state.agentStatus
@@ -349,21 +423,14 @@ fun AgentScreen(
                         },
                     )
                 }
-                item(key = "bottom-anchor") {
-                    Spacer(Modifier.height(1.dp))
-                }
+                if (messages.isNotEmpty()) item(key = CHAT_BOTTOM_ANCHOR) { Spacer(Modifier.height(1.dp)) }
             }
-            if (!autoFollow && state.chat.isNotEmpty()) {
+            if (!follow.enabled && messages.isNotEmpty()) {
                 SmallFloatingActionButton(
-                    onClick = {
-                        autoFollow = true
-                        coroutineScope.launch {
-                            listState.scrollToItem(bottomAnchorIndex)
-                        }
-                    },
+                    onClick = follow::resume,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 8.dp),
+                        .padding(bottom = chrome.calculateBottomPadding() + 8.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 ) {
                     Icon(
@@ -373,45 +440,40 @@ fun AgentScreen(
                 }
             }
         }
+    }
+}
 
-        if (state.chat.none { it.role == ChatRole.USER }) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 4.dp),
-            ) {
-                items(
-                    listOf(
-                        "检查项目结构",
-                        "运行测试并修复错误",
-                    ),
-                ) { prompt ->
-                    AssistChip(
-                        onClick = { onSend(prompt) },
-                        enabled = !state.agentRunning,
-                        label = { Text(prompt) },
-                    )
-                }
+@Composable
+private fun ConversationStart(workspacePath: String, onUsePrompt: ((String) -> Unit)?) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+        Text(workspaceDisplayName(workspacePath).ifBlank { "当前工作区" },
+            style = MaterialTheme.typography.labelLarge, color = colors.primary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("今天想做什么？", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.headlineMedium)
+        Text("从一个任务开始，或写下你自己的需求。", Modifier.padding(top = 5.dp, bottom = 20.dp),
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        WorkspaceGroup {
+            Column {
+                StarterAction(Icons.Outlined.FolderOpen, "了解项目", "检查项目结构，从入口文件开始。", onUsePrompt)
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp))
+                StarterAction(Icons.Outlined.Science, "检查测试", "找出项目的测试入口，运行测试并总结失败原因。", onUsePrompt)
             }
         }
+    }
+}
 
-        state.agentGoal?.let { goal ->
-            GoalDockBar(
-                goal = goal,
-                running = state.agentRunning,
-                onPause = onPauseGoal,
-                onResume = onResumeGoal,
-                onClear = onClearGoal,
-            )
-        }
-
-        SubagentDock(state.subagentTasks, onStopSubagent)
-        AgentComposer(
-            state, onInputDraftChange, onSend, onStopAgent, onImages, onMentionQuery,
-            onFileAttachment, onRemoveAttachment, onRemoveQueued, onEditQueued,
-            onSteerQueued, onResumeQueue, onPauseQueue,
-            onCompactContext = onCompactContext,
-            onComposerCommand = onComposerCommand,
-        )
+@Composable
+private fun StarterAction(icon: ImageVector, label: String, prompt: String, onUsePrompt: ((String) -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = onUsePrompt != null, onClickLabel = "填入草稿") { onUsePrompt?.invoke(prompt) }
+            .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Icon(Icons.Filled.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -460,6 +522,7 @@ private fun ConversationHistory(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
                             .combinedClickable(
                                 enabled = enabled,
                                 onClickLabel = if (inheriting) "继承对话" else "切换对话",
@@ -468,11 +531,8 @@ private fun ConversationHistory(
                                 onLongClick = copyDeepId,
                             ),
                         shape = RoundedCornerShape(16.dp),
-                        color = if (current) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
+                        color = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = .055f) else Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                     ) {
                         Row(
                             modifier = Modifier.padding(start = 13.dp, top = 10.dp, bottom = 10.dp),
@@ -500,31 +560,24 @@ private fun ConversationHistory(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                val updatedAt = formatter.format(Date(conversation.updatedAt))
+                                val project = workspaceDisplayName(conversation.workspacePath)
                                 Text(
-                                    conversation.preview,
+                                    buildAnnotatedString {
+                                        if (project.isNotBlank()) append("$project · ")
+                                        append(updatedAt)
+                                        if (current) {
+                                            append(" · ")
+                                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary)) {
+                                                append("当前")
+                                            }
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (conversation.workspacePath.isNotBlank()) {
-                                    Text(
-                                        "工作区：${conversation.workspacePath}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Text(
-                                    formatter.format(Date(conversation.updatedAt)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (current) {
-                                    Text("当前对话", style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary)
-                                }
                             }
                             if (!inheriting) {
                                 IconButton(onClick = { onDelete(conversation.id) }, enabled = conversation.id !in runningIds) {
@@ -541,6 +594,7 @@ private fun ConversationHistory(
 
 @Composable
 private fun ChatBubble(
+    wallpaper: DockBackdrop?,
     entry: ChatEntry,
     liveStatus: String?,
     liveStartedAt: Long?,
@@ -564,21 +618,13 @@ private fun ChatBubble(
             horizontalArrangement = Arrangement.End,
         ) {
             Column(horizontalAlignment = Alignment.End) {
-                Surface(
-                    modifier = Modifier.widthIn(max = 520.dp),
-                    shape = RoundedCornerShape(
-                        topStart = 20.dp,
-                        topEnd = 6.dp,
-                        bottomStart = 20.dp,
-                        bottomEnd = 20.dp,
-                    ),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
+                GlassPanel(Modifier.padding(start = 24.dp).widthIn(max = 520.dp),
+                    radius = 21.dp, elevation = 3.dp, backdrop = wallpaper) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (entry.attachments.isNotEmpty()) AttachmentRow(entry.attachments)
                         if (entry.content.isNotBlank()) SelectionContainer {
                             Text(entry.content, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -592,69 +638,61 @@ private fun ChatBubble(
         return
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
-        verticalAlignment = Alignment.Top,
-    ) {
-        AgentAvatar(entry.agentAvatarPath, Modifier.size(28.dp))
-        Spacer(Modifier.width(9.dp))
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Text(
-                    entry.agentName,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
-            if (entry.plan.isNotEmpty()) {
-                PlanCard(entry.plan)
-            }
-
-            if (entry.reasoning.isNotBlank()) {
-                AssistantReasoningRow(
-                    entryId = entry.id,
-                    text = entry.reasoning,
-                    running = entry.pending,
-                )
-            }
-
-            AgentTimeline(
-                entry = entry,
-                liveStatus = liveStatus,
-                liveStartedAt = liveStartedAt,
-                liveRetry = liveRetry,
-                liveCompacting = liveCompacting,
+            AgentAvatar(entry.agentAvatarPath, Modifier.size(24.dp))
+            Text(
+                entry.agentName,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
             )
-
-            if (entry.attachments.isNotEmpty()) AttachmentRow(entry.attachments)
-
-            if (entry.content.isNotBlank() && !entry.pending) {
-                MessageActions(
-                    text = entry.content,
-                    timestamp = entry.timestamp,
-                )
-            }
-
-            entry.error?.let { message ->
-                AgentErrorCard(
-                    message = message,
-                    retryCount = entry.retryCount,
-                )
-            }
-
         }
+
+        if (entry.plan.isNotEmpty()) {
+            PlanCard(entry.plan)
+        }
+
+        if (entry.reasoning.isNotBlank()) {
+            AssistantReasoningRow(
+                wallpaper = wallpaper,
+                entryId = entry.id,
+                text = entry.reasoning,
+                running = entry.pending,
+            )
+        }
+
+        AgentTimeline(
+            wallpaper = wallpaper,
+            entry = entry,
+            liveStatus = liveStatus,
+            liveStartedAt = liveStartedAt,
+            liveRetry = liveRetry,
+            liveCompacting = liveCompacting,
+        )
+
+        if (entry.attachments.isNotEmpty()) AttachmentRow(entry.attachments)
+
+        if (entry.content.isNotBlank() && !entry.pending) {
+            MessageActions(
+                text = entry.content,
+                timestamp = entry.timestamp,
+            )
+        }
+
+        entry.error?.let { message ->
+            AgentErrorCard(
+                message = message,
+                retryCount = entry.retryCount,
+            )
+        }
+
     }
 }
 
@@ -710,6 +748,7 @@ private fun MessageActions(
 
 @Composable
 private fun AssistantReasoningRow(
+    wallpaper: DockBackdrop?,
     entryId: Long,
     text: String,
     running: Boolean,
@@ -721,9 +760,10 @@ private fun AssistantReasoningRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .liquidGlass(17.dp, 0.dp, backdrop = wallpaper)
             .clickable { expanded = !expanded },
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -771,9 +811,9 @@ private fun GoalDockBar(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp),
-        shape = RoundedCornerShape(11.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            .padding(bottom = 6.dp).liquidGlass(17.dp, 0.dp),
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
             modifier = Modifier.padding(start = 11.dp, end = 5.dp, top = 3.dp, bottom = 3.dp),
@@ -969,21 +1009,18 @@ private fun UserChoiceDialog(
 ) {
     var editingCustom by remember(pending) { mutableStateOf(false) }
     var customText by remember(pending) { mutableStateOf("") }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (editingCustom) "说说你的想法" else "需要你决定") },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     pending.question,
                     modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (editingCustom) {
-                    OutlinedTextField(
+                    GlassField(
                         value = customText,
                         onValueChange = { if (it.length <= 4000) customText = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -997,9 +1034,9 @@ private fun UserChoiceDialog(
                     pending.options.forEach { option ->
                         Surface(
                             onClick = { onSelect(option.id) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth().liquidGlass(18.dp, 0.dp),
+                            color = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1035,9 +1072,9 @@ private fun UserChoiceDialog(
                     if (pending.allowCustomInput) {
                         Surface(
                             onClick = { editingCustom = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth().liquidGlass(18.dp, 0.dp),
+                            color = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                         ) {
                             Row(
                                 modifier = Modifier.heightIn(min = 52.dp).padding(14.dp),
@@ -1064,7 +1101,7 @@ private fun UserChoiceDialog(
             if (editingCustom) {
                 TextButton(onClick = { editingCustom = false }) { Text("返回选项") }
             } else {
-                TextButton(onClick = onDismiss) { Text("暂不选择") }
+                TextButton(onClick = LocalGlassDismiss.current) { Text("暂不选择") }
             }
         },
     )
@@ -1217,8 +1254,20 @@ private fun PlanCard(plan: List<AgentPlanStep>) {
     }
 }
 
+// Wrap only the response text, not the tool rows between Markdown fragments.
+@Composable
+private fun ReplyBubble(wallpaper: DockBackdrop?, text: String) {
+    if (text.isBlank()) return
+    GlassPanel(radius = 21.dp, elevation = 3.dp, backdrop = wallpaper) {
+        Box(Modifier.padding(horizontal = 13.dp, vertical = 11.dp)) {
+            MarkdownContent(text)
+        }
+    }
+}
+
 @Composable
 private fun AgentTimeline(
+    wallpaper: DockBackdrop?,
     entry: ChatEntry,
     liveStatus: String?,
     liveStartedAt: Long?,
@@ -1233,17 +1282,18 @@ private fun AgentTimeline(
         entry.activities.forEachIndexed { index, activity ->
             val offset = activity.contentOffset.coerceIn(cursor, entry.content.length)
             if (offset > cursor) {
-                MarkdownContent(entry.content.substring(cursor, offset))
+                ReplyBubble(wallpaper, entry.content.substring(cursor, offset))
                 cursor = offset
             }
             InlineActivity(
+                wallpaper = wallpaper,
                 entryId = entry.id,
                 index = index,
                 activity = activity,
             )
         }
         if (cursor < entry.content.length) {
-            MarkdownContent(entry.content.substring(cursor))
+            ReplyBubble(wallpaper, entry.content.substring(cursor))
         }
         if (liveRetry != null) {
             AgentRetryCard(liveRetry)
@@ -1262,6 +1312,7 @@ private fun AgentTimeline(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun InlineActivity(
+    wallpaper: DockBackdrop?,
     entryId: Long,
     index: Int,
     activity: ToolActivity,
@@ -1306,9 +1357,10 @@ private fun InlineActivity(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 10.dp)
+                .liquidGlass(17.dp, 0.dp, backdrop = wallpaper)
                 .clickable(enabled = hasDetails) { expanded = !expanded },
-            shape = RoundedCornerShape(9.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),

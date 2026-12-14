@@ -4,10 +4,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -45,7 +43,7 @@ fun FullAccessConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("确认授予完整权限？") },
         text = {
@@ -55,7 +53,7 @@ fun FullAccessConfirmDialog(
             TextButton(onClick = onConfirm) { Text("我了解风险，启用完整权限") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = LocalGlassDismiss.current) { Text("取消") }
         },
     )
 }
@@ -88,14 +86,10 @@ fun AgentPermissionControl(
             active = fullAccess,
             onClick = { expanded = true },
         )
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             modifier = Modifier.widthIn(max = 300.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(16.dp),
-            tonalElevation = 3.dp,
-            shadowElevation = 10.dp,
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 AgentMenuSection(text = "执行权限", trailing = label)

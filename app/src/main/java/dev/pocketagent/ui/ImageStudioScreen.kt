@@ -1,5 +1,6 @@
 package dev.pocketagent.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -22,6 +23,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.pocketagent.ui.theme.GlassPanel
+import dev.pocketagent.ui.theme.liquidGlass
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.pocketagent.agent.ImageGenerationStage
@@ -59,6 +63,11 @@ internal fun ImageStudioScreen(
     val feedback = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val exitStudio = {
+        keyboard?.hide()
+        onExit()
+    }
+    BackHandler(onBack = exitStudio)
     val promptFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
     val conversations = remember(state.history) { state.history.groupBy { it.conversationId }.values.toList() }
@@ -136,7 +145,7 @@ internal fun ImageStudioScreen(
     )
 
     if (confirm) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("生成 ${state.count} 个变体？") },
             text = {
@@ -150,7 +159,7 @@ internal fun ImageStudioScreen(
                     controller.generate(settings, File(app.workspacePath), app.permissions)
                 }) { Text("开始生成") }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
         )
     }
 
@@ -168,25 +177,25 @@ internal fun ImageStudioScreen(
     }
 
     switchConversation?.let { id ->
-        AlertDialog(onDismissRequest = { switchConversation = null },
+        GlassAlertDialog(onDismissRequest = { switchConversation = null },
             title = { Text("离开当前草稿？") }, text = { Text("当前未发送的描述将被清空，已生成的作品会保留在历史对话。") },
             confirmButton = { TextButton(enabled = enabled, onClick = {
                 if (id.isEmpty()) controller.newConversation() else controller.openConversation(id)
                 switchConversation = null
             }) { Text("继续") } },
-            dismissButton = { TextButton(onClick = { switchConversation = null }) { Text("保留草稿") } })
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("保留草稿") } })
     }
     deletion?.let { target ->
-        AlertDialog(onDismissRequest = { deletion = null },
+        GlassAlertDialog(onDismissRequest = { deletion = null },
             title = { Text(target.title) },
             text = { Text("将移除对话中的相关描述和作品记录，无法撤销。工作区原图与已导出的文件会保留，不会删除。") },
             confirmButton = { TextButton(enabled = enabled, onClick = {
                 controller.deleteRecords(target.conversationId, target.requestId)
                 deletion = null
             }) { Text("删除记录", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { deletion = null }) { Text("取消") } })
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
     }
-    if (showHistory) ModalBottomSheet(onDismissRequest = { showHistory = false }) {
+    if (showHistory) GlassDialog(onDismissRequest = { showHistory = false }) {
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -198,6 +207,7 @@ internal fun ImageStudioScreen(
             items(conversations, key = { it.first().conversationId }) { artworks ->
                 val id = artworks.first().conversationId
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text(artworks.last().prompt, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text("${if (id == state.conversationId) "当前对话 · " else ""}${artworks.size} 张 · ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(artworks.first().createdAt))}") },
                     trailingContent = {
@@ -220,67 +230,23 @@ internal fun ImageStudioScreen(
             }
         }
     }
+    val wallpaper = rememberDockBackdrop(wallpaper = true)
     Row(modifier.fillMaxSize().imePadding()) {
-      Column(Modifier.weight(1f)) {
+      LiquidWorkspace(Modifier.weight(1f), wallpaper = wallpaper, header = { backdrop ->
         ImageStudioHeader(
+            backdrop = backdrop,
             model = settings.model,
             enabled = enabled,
-            onExit = onExit,
+            onExit = exitStudio,
             onHistory = { showHistory = true },
             onNew = { navigateConversation("") },
             onDelete = { deletion = StudioDeletion("删除当前对话？", state.conversationId) },
             canDelete = groups.isNotEmpty() || state.submittedPrompt != null || state.prompt.isNotBlank(),
             onSettings = { showSettings = true },
         )
-
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 920.dp).align(Alignment.CenterHorizontally),
-            state = listState,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(26.dp),
-        ) {
-            if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-
-            if (!state.loading && groups.isEmpty() && !state.running && state.submittedPrompt == null) {
-                item { StudioEmptyState(enabled = enabled, onTemplates = { showTemplates = true }) }
-            }
-            if (profileMissing) item {
-                StudioNotice(
-                    title = "图像服务不可用",
-                    message = "原服务配置已删除，请在右上角重新选择服务或图像模型。",
-                    error = true,
-                )
-            }
-            items(groups, key = { it.first().requestId.ifBlank { it.first().id } }) { artworks ->
-                StudioConversationTurn(artworks, enabled, feedback,
-                    reveal = artworks.first().requestId == state.activeRequestId,
-                    onDelete = { deletion = StudioDeletion("删除这次生成记录？", state.conversationId, artworks.first().requestId.ifBlank { artworks.first().id }) }) { artwork ->
-                    controller.reuse(artwork)
-                    promptFocus.requestFocus()
-                    keyboard?.show()
-                }
-            }
-            if (state.submittedPrompt != null && state.history.none { it.requestId == state.activeRequestId }) {
-                item { StudioPromptBubble(state.submittedPrompt.orEmpty()) }
-            }
-            if (state.running) item { StudioProgress(state) }
-            state.error?.let { error ->
-                item {
-                    StudioNotice(
-                        title = "生成未完成",
-                        message = error,
-                        footer = "提示词已保留，可以修改后再次提交。",
-                        error = true,
-                    )
-                }
-            }
-            if (!state.running && state.error == null) state.status?.let { status ->
-                item { Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        }
-
-        SnackbarHost(feedback)
+      }, footer = { backdrop ->
         ImageStudioComposer(
+            backdrop = backdrop,
             state = state,
             enabled = enabled,
             profileMissing = profileMissing,
@@ -297,10 +263,56 @@ internal fun ImageStudioScreen(
                 else controller.generate(settings, File(app.workspacePath), app.permissions)
             },
         )
+      }, snackbar = { SnackbarHost(feedback) }) { chrome ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp,
+                top = chrome.calculateTopPadding() + 18.dp, bottom = chrome.calculateBottomPadding() + 18.dp),
+            verticalArrangement = Arrangement.spacedBy(26.dp),
+        ) {
+            if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+
+            if (!state.loading && groups.isEmpty() && !state.running && state.submittedPrompt == null) {
+                item { StudioEmptyState(enabled = enabled, onTemplates = { showTemplates = true }) }
+            }
+            if (profileMissing) item {
+                StudioNotice(
+                    title = "图像服务不可用",
+                    message = "原服务配置已删除，请在右上角重新选择服务或图像模型。",
+                    error = true,
+                )
+            }
+            items(groups, key = { it.first().requestId.ifBlank { it.first().id } }) { artworks ->
+                StudioConversationTurn(artworks, enabled, feedback, wallpaper,
+                    reveal = artworks.first().requestId == state.activeRequestId,
+                    onDelete = { deletion = StudioDeletion("删除这次生成记录？", state.conversationId, artworks.first().requestId.ifBlank { artworks.first().id }) }) { artwork ->
+                    controller.reuse(artwork)
+                    promptFocus.requestFocus()
+                    keyboard?.show()
+                }
+            }
+            if (state.submittedPrompt != null && state.history.none { it.requestId == state.activeRequestId }) {
+                item { StudioPromptBubble(wallpaper, state.submittedPrompt.orEmpty()) }
+            }
+            if (state.running) item { StudioProgress(state) }
+            state.error?.let { error ->
+                item {
+                    StudioNotice(
+                        title = "生成未完成",
+                        message = error,
+                        footer = "提示词已保留，可以修改后再次提交。",
+                        error = true,
+                    )
+                }
+            }
+            if (!state.running && state.error == null) state.status?.let { status ->
+                item { Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
       }
       if (wide) {
-          VerticalDivider()
-          Surface(Modifier.width(336.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+          GlassPanel(Modifier.width(336.dp).fillMaxHeight().padding(8.dp)) {
               ImageStudioSettingsContent(app, state, profile, enabled, catalogState, { if (canReadCatalog) catalog.load(settings) }, controller::edit)
           }
       }
@@ -309,6 +321,7 @@ internal fun ImageStudioScreen(
 
 @Composable
 private fun ImageStudioHeader(
+    backdrop: DockBackdrop?,
     model: String,
     enabled: Boolean,
     onExit: () -> Unit,
@@ -319,24 +332,18 @@ private fun ImageStudioHeader(
     onSettings: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.background) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onExit) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回编码工作区") }
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text("图片创作", style = MaterialTheme.typography.titleLarge)
-                Text(model.ifBlank { "选择图像模型" }, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            IconButton(onClick = onNew, enabled = enabled) { Icon(Icons.Outlined.Add, "新建图片对话") }
-            IconButton(onClick = onHistory) { Icon(Icons.Outlined.History, "打开创作记录") }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "对话菜单") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("创作设置") }, enabled = enabled,
-                        onClick = { menu = false; onSettings() }, leadingIcon = { Icon(Icons.Outlined.Tune, null) })
-                    DropdownMenuItem(text = { Text("删除当前对话") }, enabled = enabled && canDelete,
-                        onClick = { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null) })
-                }
+    WorkspaceToolbar("图片创作", model.ifBlank { "选择图像模型" }, backdrop = backdrop, leading = {
+        IconButton(onClick = onExit) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回编码工作区") }
+    }) {
+        IconButton(onClick = onNew, enabled = enabled) { Icon(Icons.Outlined.Add, "新建图片对话") }
+        IconButton(onClick = onHistory) { Icon(Icons.Outlined.History, "打开创作记录") }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "对话菜单") }
+            GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("创作设置") }, enabled = enabled,
+                    onClick = { menu = false; onSettings() }, leadingIcon = { Icon(Icons.Outlined.Tune, null) })
+                DropdownMenuItem(text = { Text("删除当前对话") }, enabled = enabled && canDelete,
+                    onClick = { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null) })
             }
         }
     }
@@ -348,8 +355,11 @@ private fun StudioEmptyState(enabled: Boolean, onTemplates: () -> Unit) {
         Modifier.fillMaxWidth().padding(top = 42.dp, bottom = 30.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(Icons.Outlined.Lightbulb, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
-        Text("从一个创作意图开始", style = MaterialTheme.typography.headlineSmall)
+        GlassPanel(radius = 16.dp, elevation = 1.dp) {
+            Icon(Icons.Outlined.Lightbulb, null, Modifier.padding(10.dp).size(25.dp),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
+        Text("从一个创作意图开始", style = MaterialTheme.typography.headlineMedium)
         Text(
             "写下主体、风格与构图，再选择画幅。每次独立生成，不会自动引用上一张图片。",
             style = MaterialTheme.typography.bodyLarge,
@@ -377,9 +387,9 @@ private fun ImageStudioSettingsSheet(
     onDismiss: () -> Unit,
     onEdit: (((ImageStudioState) -> ImageStudioState)) -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    GlassDialog(onDismissRequest = onDismiss) {
         ImageStudioSettingsContent(app, state, profile, enabled, catalog, onRefreshModels, onEdit,
-            footer = { Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("完成") } })
+            footer = { Button(onClick = LocalGlassDismiss.current, modifier = Modifier.fillMaxWidth()) { Text("完成") } })
     }
 }
 
@@ -419,7 +429,7 @@ private fun ImageStudioSettingsContent(
                         Text(profile?.name ?: "选择图像服务", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Icon(Icons.Outlined.ExpandMore, null)
                     }
-                    DropdownMenu(expanded = profileMenu, onDismissRequest = { profileMenu = false }) {
+                    GlassDropdownMenu(expanded = profileMenu, onDismissRequest = { profileMenu = false }) {
                         app.modelProfiles.forEach { item ->
                             DropdownMenuItem(text = { Text(item.name) }, onClick = {
                                 profileMenu = false
@@ -429,7 +439,7 @@ private fun ImageStudioSettingsContent(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassField(
                     value = state.model,
                     onValueChange = { value -> onEdit { it.copy(model = value) } },
                     enabled = enabled,
@@ -455,14 +465,14 @@ private fun ImageStudioSettingsContent(
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto" to "自动", "1024x1024" to "方形", "1024x1536" to "竖版", "1536x1024" to "横版").forEach { (size, label) ->
-                        FilterChip(selected = state.size == size, enabled = enabled, onClick = { onEdit { it.copy(size = size) } }, label = { Text(label) })
+                        GlassChoice(selected = state.size == size, enabled = enabled, onClick = { onEdit { it.copy(size = size) } }, label = { Text(label) })
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("精确尺寸", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("1792x1024", "1024x1792", "512x512", "256x256").forEach { size ->
-                        FilterChip(selected = state.size == size, enabled = enabled, onClick = { onEdit { it.copy(size = size) } }, label = { Text(size.replace("x", "×")) })
+                        GlassChoice(selected = state.size == size, enabled = enabled, onClick = { onEdit { it.copy(size = size) } }, label = { Text(size.replace("x", "×")) })
                     }
                 }
                 Text("画幅名称对应服务支持的实际尺寸；并不承诺精确 9:16。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -484,6 +494,7 @@ private fun ImageStudioSettingsContent(
 
 @Composable
 private fun ImageStudioComposer(
+    backdrop: DockBackdrop?,
     state: ImageStudioState,
     enabled: Boolean,
     profileMissing: Boolean,
@@ -497,9 +508,9 @@ private fun ImageStudioComposer(
 ) {
     var sizeMenu by remember { mutableStateOf(false) }
     var countMenu by remember { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
+    GlassPanel(Modifier.widthIn(max = 920.dp).fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), elevation = 1.dp, backdrop = backdrop) {
         Column(
-            Modifier.fillMaxWidth().widthIn(max = 920.dp).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -508,7 +519,7 @@ private fun ImageStudioComposer(
                         Icon(Icons.Outlined.AspectRatio, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
                         Text(sizeLabel(state.size)); Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
                     }
-                    DropdownMenu(expanded = sizeMenu, onDismissRequest = { sizeMenu = false }) {
+                    GlassDropdownMenu(expanded = sizeMenu, onDismissRequest = { sizeMenu = false }) {
                         listOf("auto", "1024x1024", "1024x1536", "1536x1024").forEach { size ->
                             DropdownMenuItem(text = { Text(sizeLabel(size)) }, onClick = { sizeMenu = false; onSize(size) })
                         }
@@ -517,7 +528,7 @@ private fun ImageStudioComposer(
                 }
                 Box {
                     TextButton(onClick = { countMenu = true }, enabled = enabled) { Text("${state.count} 张"); Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp)) }
-                    DropdownMenu(expanded = countMenu, onDismissRequest = { countMenu = false }) {
+                    GlassDropdownMenu(expanded = countMenu, onDismissRequest = { countMenu = false }) {
                         (1..4).forEach { count -> DropdownMenuItem(text = { Text("$count 张") }, onClick = { countMenu = false; onCount(count) }) }
                     }
                 }
@@ -534,6 +545,11 @@ private fun ImageStudioComposer(
                     minLines = 2,
                     maxLines = 5,
                     placeholder = { Text("描述画面，开始创作…") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
+                    ),
                     isError = state.prompt.length > 16000,
                     supportingText = if (state.prompt.length > 16000) ({ Text("提示词超过 16000 字符") }) else null,
                     shape = MaterialTheme.shapes.large,
@@ -560,16 +576,16 @@ private fun ImageStudioComposer(
 }
 
 @Composable
-private fun StudioConversationTurn(artworks: List<StudioArtwork>, enabled: Boolean, feedback: SnackbarHostState,
+private fun StudioConversationTurn(artworks: List<StudioArtwork>, enabled: Boolean, feedback: SnackbarHostState, wallpaper: DockBackdrop?,
     reveal: Boolean,
     onDelete: () -> Unit, onReuse: (StudioArtwork) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        StudioPromptBubble(artworks.first().prompt)
+        StudioPromptBubble(wallpaper, artworks.first().prompt)
         artworks.forEach { artwork -> StudioArtworkView(artwork, enabled, feedback, reveal = reveal, onReuse = onReuse) }
         Box(Modifier.align(Alignment.End)) {
             IconButton(enabled = enabled, onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "生成记录操作") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("删除这次生成记录") },
                     leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
             }
@@ -578,11 +594,11 @@ private fun StudioConversationTurn(artworks: List<StudioArtwork>, enabled: Boole
 }
 
 @Composable
-private fun StudioPromptBubble(prompt: String) {
+private fun StudioPromptBubble(wallpaper: DockBackdrop?, prompt: String) {
     var expanded by rememberSaveable(prompt) { mutableStateOf(false) }
     var hasOverflow by remember(prompt) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Surface(Modifier.fillMaxWidth(.9f), color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.large) {
+        GlassPanel(Modifier.fillMaxWidth(.9f), radius = 20.dp, elevation = 3.dp, backdrop = wallpaper) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 SelectionContainer {
                     Text(prompt, Modifier.padding(vertical = 5.dp), style = MaterialTheme.typography.bodyLarge,
@@ -599,9 +615,9 @@ private fun StudioPromptBubble(prompt: String) {
 
 @Composable
 private fun StudioNotice(title: String, message: String, footer: String? = null, error: Boolean = false) {
-    val color = if (error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+    val color = if (error) MaterialTheme.colorScheme.errorContainer else Color.Transparent
     val onColor = if (error) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-    Surface(color = color, shape = MaterialTheme.shapes.medium) {
+    Surface(modifier = if (error) Modifier else Modifier.liquidGlass(16.dp, 1.dp), color = color, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = onColor)
             Text(message, style = MaterialTheme.typography.bodyMedium, color = onColor)

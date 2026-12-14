@@ -24,7 +24,7 @@ internal fun SubagentDock(tasks: List<SubagentTask>, onStop: (String) -> Unit) {
     if (tasks.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf<String?>(null) }
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    WorkspaceGroup {
         Column {
             Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.AccountTree, null, Modifier.size(16.dp))
@@ -46,7 +46,7 @@ internal fun SubagentDock(tasks: List<SubagentTask>, onStop: (String) -> Unit) {
         }
     }
     tasks.firstOrNull { it.id == selectedId }?.let { task ->
-        ModalBottomSheet(onDismissRequest = { selectedId = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        GlassDialog(onDismissRequest = { selectedId = null }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp)) {
                 Text(task.title, style = MaterialTheme.typography.titleMedium)
                 Text("${task.status} · ${task.tokens} tokens", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)

@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.pocketagent.data.StudioArtwork
+import dev.pocketagent.ui.theme.liquidGlass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,7 +110,8 @@ internal fun StudioArtworkView(artwork: StudioArtwork, enabled: Boolean, feedbac
         Dialog(onDismissRequest = { fullscreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(8.dp).liquidGlass(26.dp, 1.dp).padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { fullscreen = false }) { Icon(Icons.Outlined.Close, "关闭大图") }
                         Column(Modifier.weight(1f)) {
                             Text("原图预览", style = MaterialTheme.typography.titleMedium)
@@ -136,7 +138,7 @@ internal fun StudioArtworkView(artwork: StudioArtwork, enabled: Boolean, feedbac
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        TextButton(onClick = { scale = 1f; offset = Offset.Zero }) { Text("重置缩放") }
+                        TextButton(modifier = Modifier.liquidGlass(22.dp, 1.dp), onClick = { scale = 1f; offset = Offset.Zero }) { Text("重置缩放") }
                     }
                     SnackbarHost(snackbar)
                 }
@@ -144,7 +146,7 @@ internal fun StudioArtworkView(artwork: StudioArtwork, enabled: Boolean, feedbac
         }
     }
     if (details) {
-        ModalBottomSheet(onDismissRequest = { details = false }) {
+        GlassDialog(onDismissRequest = { details = false }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("生成详情", style = MaterialTheme.typography.titleLarge)
                 StudioDetailRow("模型", artwork.model)
@@ -190,7 +192,7 @@ internal fun StudioArtworkView(artwork: StudioArtwork, enabled: Boolean, feedbac
             }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "作品操作") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("查看大图") }, enabled = preview != null, onClick = { menu = false; fullscreen = true })
                     DropdownMenuItem(text = { Text("复制提示词") }, onClick = {
                         menu = false

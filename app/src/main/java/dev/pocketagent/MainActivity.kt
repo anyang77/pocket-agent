@@ -5,10 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.pocketagent.ui.AppViewModel
@@ -28,13 +26,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel = appViewModel
             val state by viewModel.state.collectAsStateWithLifecycle()
-            PocketAgentTheme(preference = state.themePreference) {
-                val darkTheme = isDarkTheme(state.themePreference)
-                val backgroundColor = MaterialTheme.colorScheme.background
-                val navigationColor = MaterialTheme.colorScheme.surface
-                LaunchedEffect(backgroundColor, navigationColor, darkTheme) {
-                    window.statusBarColor = backgroundColor.toArgb()
-                    window.navigationBarColor = navigationColor.toArgb()
+            val fixedDarkConsole = state.tab == AppTab.TERMINAL && !state.imageStudioMode &&
+                !viewModel.terminalManager.followAppTheme
+            val theme = if (fixedDarkConsole) dev.pocketagent.ui.theme.ThemePreference.DARK else state.themePreference
+            PocketAgentTheme(preference = theme) {
+                val darkTheme = isDarkTheme(theme)
+                LaunchedEffect(darkTheme) {
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !darkTheme
                         isAppearanceLightNavigationBars = !darkTheme
@@ -81,7 +78,7 @@ class MainActivity : ComponentActivity() {
                         "image_studio" -> if (BuildConfig.DEBUG) viewModel.setImageStudioMode(true)
                     }
                 }
-                PocketAgentApp(viewModel)
+                dev.pocketagent.ui.DialogHost { PocketAgentApp(viewModel) }
             }
         }
     }

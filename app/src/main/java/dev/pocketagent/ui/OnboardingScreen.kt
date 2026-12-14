@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +59,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.pocketagent.ui.theme.glassBackdrop
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,11 +92,11 @@ fun OnboardingScreen(
         if (saved) onFinish()
     } }
     if (confirmOrigin) {
-        AlertDialog(onDismissRequest = { confirmOrigin = false },
+        GlassAlertDialog(onDismissRequest = { confirmOrigin = false },
             title = { Text("向新站点使用原 API Key？") },
             text = { Text("仅在信任 ${draft.baseUrl.trim()} 时继续。") },
             confirmButton = { TextButton(onClick = { confirmOrigin = false; save() }) { Text("确认保存") } },
-            dismissButton = { TextButton(onClick = { confirmOrigin = false }) { Text("取消") } })
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
     }
     val scrollState = rememberScrollState()
 
@@ -105,8 +105,8 @@ fun OnboardingScreen(
     }
 
     Surface(
-        modifier = modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
+        modifier = modifier.fillMaxSize().then(glassBackdrop()),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
         Column(
@@ -279,12 +279,8 @@ private fun SetupActionBar(
     onContinue: () -> Unit,
     onSkipModel: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-    ) {
+    WorkspaceGroup(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
         Column {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -462,13 +458,7 @@ private fun PermissionCard(
     buttonLabel: String,
     onRequest: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.34f), RoundedCornerShape(18.dp)),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-    ) {
+    WorkspaceGroup {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(
@@ -537,13 +527,7 @@ private fun PermissionStatus(granted: Boolean) {
 
 @Composable
 private fun RootAccessCard(state: AppUiState) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.3f), RoundedCornerShape(18.dp)),
-        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.06f),
-        shape = RoundedCornerShape(18.dp),
-    ) {
+    WorkspaceGroup {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(
@@ -598,21 +582,7 @@ private fun EnvironmentSetup(
         description = "首次使用会初始化内置工具链。环境就绪后，可以在手机上运行项目命令、测试与构建。",
     )
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                1.dp,
-                if (ready) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-                } else {
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.34f)
-                },
-                RoundedCornerShape(20.dp),
-            ),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-    ) {
+    WorkspaceGroup {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -730,13 +700,7 @@ private fun EnvironmentSetup(
 
 @Composable
 private fun ToolGroup(icon: ImageVector, title: String, tools: List<String>) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-    ) {
+    WorkspaceGroup {
         Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(11.dp))
@@ -767,13 +731,7 @@ private fun ModelSetup(
         description = "选择供应商后填写 API Key，或手动配置兼容 OpenAI 的服务。获取模型列表后，勾选想使用的模型。",
     )
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f), RoundedCornerShape(18.dp)),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-    ) {
+    WorkspaceGroup {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             ModelServiceFields(draft = draft, onChange = onDraftChange, saved = saved,
                 savedCatalog = savedCatalog, fetchModels = fetchModels)

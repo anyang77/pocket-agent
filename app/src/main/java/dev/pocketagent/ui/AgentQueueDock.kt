@@ -1,6 +1,5 @@
 package dev.pocketagent.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,12 +41,7 @@ internal fun AgentQueueDock(
     }
     if (queue.isEmpty()) return
     val showRows = queue.size == 1 || expanded || editingId != null
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
+    WorkspaceGroup(Modifier.padding(horizontal = 6.dp)) {
         Column {
             if (queue.size > 1 || state.queuePaused) {
                 Row(Modifier.fillMaxWidth().clickable(enabled = editingId == null) { expanded = !expanded }
@@ -87,7 +81,7 @@ internal fun AgentQueueDock(
                             if (editing) {
                                 val requester = remember { FocusRequester() }
                                 LaunchedEffect(Unit) { requester.requestFocus() }
-                                OutlinedTextField(editedText, { editedText = it }, Modifier.fillMaxWidth().focusRequester(requester),
+                                GlassField(editedText, { editedText = it }, Modifier.fillMaxWidth().focusRequester(requester),
                                     textStyle = MaterialTheme.typography.bodySmall, maxLines = 3,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                     keyboardActions = KeyboardActions(onDone = {

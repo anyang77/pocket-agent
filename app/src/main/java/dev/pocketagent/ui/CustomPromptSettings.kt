@@ -1,6 +1,9 @@
 package dev.pocketagent.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.ui.graphics.Color
+import dev.pocketagent.ui.theme.glassBackdrop
+import dev.pocketagent.ui.theme.liquidGlass
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
@@ -41,7 +44,7 @@ internal fun CustomPromptSettings(presets: PromptPresets, actions: PromptPresetA
     var opened by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Agent 偏好", style = MaterialTheme.typography.titleSmall)
-        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+        WorkspaceGroup {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable { opened = true }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -80,9 +83,14 @@ internal fun PromptPresetManager(presets: PromptPresets, actions: PromptPresetAc
     }
     Dialog(onDismissRequest = { if (!busy) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Scaffold(
-            topBar = {
+        LiquidWorkspace(
+            modifier = Modifier.fillMaxSize().observeDialogTap().then(glassBackdrop()).safeDrawingPadding(),
+            header = { backdrop ->
                 TopAppBar(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        .liquidGlass(radius = 28.dp, backdrop = backdrop),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("自定义 Agent", style = MaterialTheme.typography.titleLarge) },
                     navigationIcon = { IconButton(onClick = onClose, enabled = !busy) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
@@ -93,8 +101,8 @@ internal fun PromptPresetManager(presets: PromptPresets, actions: PromptPresetAc
                 )
             },
         ) { padding ->
-            LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).selectableGroup(),
-                contentPadding = PaddingValues(bottom = 24.dp)) {
+            LazyColumn(Modifier.fillMaxSize().selectableGroup(),
+                contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp)) {
                 item {
                     Text("选择 Agent 的名字、头像和角色。角色提示词追加到内置规则后，切换后下次任务生效，适用于所有模型与会话。",
                         Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
@@ -201,10 +209,14 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
 
     Dialog(onDismissRequest = requestClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize().imePadding(),
-            topBar = {
+        LiquidWorkspace(
+            modifier = Modifier.fillMaxSize().observeDialogTap().then(glassBackdrop()).safeDrawingPadding(),
+            header = { backdrop ->
                 TopAppBar(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        .liquidGlass(radius = 28.dp, backdrop = backdrop),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text(if (preset == null) "新建 Agent" else "编辑 Agent", style = MaterialTheme.typography.titleLarge) },
                     navigationIcon = { IconButton(onClick = requestClose, enabled = !busy) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回 Agent 列表")
@@ -228,8 +240,8 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
                 )
             },
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(padding).padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AgentAvatar(avatarPath, Modifier.size(64.dp))
@@ -242,10 +254,10 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
                         }
                     }
                 }
-                OutlinedTextField(name, { name = it; failure = null }, Modifier.fillMaxWidth(), enabled = !busy,
+                GlassField(name, { name = it; failure = null }, Modifier.fillMaxWidth(), enabled = !busy,
                     label = { Text("Agent 名字") }, placeholder = { Text("例如：Kotlin 导师") }, singleLine = true,
                     isError = badName, supportingText = { if (badName) Text("名称最多 ${PromptPresets.MAX_NAME_LENGTH} 字符") })
-                OutlinedTextField(draft, { draft = it; failure = null }, Modifier.fillMaxWidth(), enabled = !busy,
+                GlassField(draft, { draft = it; failure = null }, Modifier.fillMaxWidth(), enabled = !busy,
                     label = { Text("角色提示词") },
                     placeholder = { Text("例如：你是一位耐心的 Kotlin 导师。默认用中文，先给结论，再解释关键代码。") },
                     minLines = 8, maxLines = 16, isError = tooLong,
@@ -261,13 +273,13 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
                 }
             }
         }
-        if (confirmDiscard) AlertDialog(
+        if (confirmDiscard) GlassAlertDialog(
             onDismissRequest = { confirmDiscard = false }, title = { Text("放弃未保存的更改？") },
             text = { Text("返回后将保留上次保存的内容。") },
             confirmButton = { TextButton(onClick = onClose) { Text("放弃更改") } },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("继续编辑") } },
         )
-        if (confirmDelete && preset != null) AlertDialog(
+        if (confirmDelete && preset != null) GlassAlertDialog(
             onDismissRequest = { if (!busy) confirmDelete = false }, title = { Text("删除“${preset.name}”？") },
             text = { Text(if (active) "删除后将恢复默认 Agent，下次任务生效。此操作无法撤销。" else "此操作无法撤销。") },
             confirmButton = { TextButton(enabled = !busy, onClick = {
@@ -280,7 +292,7 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
                     } finally { busy = false }
                 }
             }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }, enabled = !busy) { Text("取消") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current, enabled = !busy) { Text("取消") } },
         )
     }
 }

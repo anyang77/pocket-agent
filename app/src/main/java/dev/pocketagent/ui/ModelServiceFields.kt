@@ -11,13 +11,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,7 +67,7 @@ internal fun ModelServiceFields(
         OutlinedButton(onClick = { showPresets = true }, modifier = Modifier.fillMaxWidth()) {
             Text(preset?.let { "供应商预设：${it.label}" } ?: "选择供应商预设")
         }
-        DropdownMenu(expanded = showPresets, onDismissRequest = { showPresets = false }) {
+        GlassDropdownMenu(expanded = showPresets, onDismissRequest = { showPresets = false }) {
             ModelServicePreset.entries.forEach { option ->
                 DropdownMenuItem(
                     text = { Text(option.label) },
@@ -82,14 +80,14 @@ internal fun ModelServiceFields(
             }
         }
     }
-    OutlinedTextField(
+    GlassField(
         value = draft.baseUrl,
         onValueChange = { onChange(draft.copy(baseUrl = it)) },
         modifier = Modifier.fillMaxWidth(),
         label = { Text("服务地址（Base URL）") },
         singleLine = true,
     )
-    OutlinedTextField(
+    GlassField(
         value = draft.apiKey,
         onValueChange = { onChange(draft.copy(apiKey = it)) },
         modifier = Modifier.fillMaxWidth(),
@@ -174,7 +172,7 @@ private fun ModelCatalogPicker(
             color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (models.size > 8 || query.isNotEmpty()) {
-            OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("搜索模型") },
+            GlassField(value = query, onValueChange = { query = it }, label = { Text("搜索模型") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
         }
         if (models.isNotEmpty()) {
@@ -201,7 +199,7 @@ private fun ModelCatalogPicker(
                 OutlinedButton(onClick = { chooseDefault = true }, enabled = selected.size > 1) {
                     Text("默认模型：${preferredModel(draft.model, selected)}")
                 }
-                DropdownMenu(expanded = chooseDefault, onDismissRequest = { chooseDefault = false }) {
+                GlassDropdownMenu(expanded = chooseDefault, onDismissRequest = { chooseDefault = false }) {
                     selected.forEach { id -> DropdownMenuItem(text = { Text(id) }, onClick = {
                         chooseDefault = false
                         onChange(draft.copy(model = id, enabledModels = selected))
@@ -212,7 +210,7 @@ private fun ModelCatalogPicker(
         TextButton(onClick = { manual = !manual }) { Text(if (manual) "收起手动添加" else "手动添加模型 ID…") }
         if (manual) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = customId, onValueChange = { customId = it }, label = { Text("模型 ID") },
+                GlassField(value = customId, onValueChange = { customId = it }, label = { Text("模型 ID") },
                     modifier = Modifier.weight(1f), singleLine = true)
                 TextButton(onClick = { updateModels(selected + customId); customId = "" }, enabled = customId.isNotBlank()) {
                     Text("添加")
@@ -221,12 +219,12 @@ private fun ModelCatalogPicker(
         }
     }
     if (confirmFetch) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { confirmFetch = false },
             title = { Text("用原 API Key 获取模型？") },
             text = { Text("这会把原 API Key 发送给 ${draft.baseUrl.trim()}。仅在信任该地址时继续。") },
             confirmButton = { TextButton(onClick = { confirmFetch = false; attempt++ }) { Text("继续获取") } },
-            dismissButton = { TextButton(onClick = { confirmFetch = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
         )
     }
 }

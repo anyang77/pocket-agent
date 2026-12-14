@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,15 +32,11 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
+import dev.pocketagent.ui.theme.liquidGlass
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -47,13 +44,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,6 +106,7 @@ fun GitScreen(
     onSwitchRepository: (String) -> Unit,
     onRemoveRepository: (String) -> Unit,
     modifier: Modifier = Modifier,
+    dockClearance: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     var commitMessage by rememberSaveable { mutableStateOf("") }
     var cloneDialog by rememberSaveable { mutableStateOf(false) }
@@ -180,7 +175,7 @@ fun GitScreen(
     }
 
     discardTarget?.let { target ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { discardTarget = null },
             title = { Text("撤销改动") },
             text = {
@@ -204,13 +199,13 @@ fun GitScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { discardTarget = null }) { Text("取消") }
+                TextButton(onClick = LocalGlassDismiss.current) { Text("取消") }
             },
         )
     }
 
     if (discardAllTarget.isNotEmpty()) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { discardAllTarget = emptyList() },
             title = { Text("撤销全部改动") },
             text = {
@@ -232,7 +227,7 @@ fun GitScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { discardAllTarget = emptyList() }) { Text("取消") }
+                TextButton(onClick = LocalGlassDismiss.current) { Text("取消") }
             },
         )
     }
@@ -240,9 +235,8 @@ fun GitScreen(
     if (state.gitDiffTitle != null) {
         val diffLines = remember(state.gitDiff) { gitDiffDisplayLines(state.gitDiff) }
         val diffScroll = rememberScrollState()
-        ModalBottomSheet(
+        GlassDialog(
             onDismissRequest = onCloseDiff,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             Column(
                 modifier = Modifier
@@ -260,7 +254,7 @@ fun GitScreen(
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    TextButton(onClick = onCloseDiff) { Text("关闭") }
+                    TextButton(onClick = LocalGlassDismiss.current) { Text("关闭") }
                 }
                 HorizontalDivider()
                 if (state.gitDiffLoading) {
@@ -313,9 +307,8 @@ fun GitScreen(
         onCloseCommitDetail()
     }
     if (historyVisible) {
-        ModalBottomSheet(
+        GlassDialog(
             onDismissRequest = closeHistory,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             Column(
                 modifier = Modifier
@@ -340,7 +333,7 @@ fun GitScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    TextButton(onClick = closeHistory) { Text("关闭") }
+                    TextButton(onClick = LocalGlassDismiss.current) { Text("关闭") }
                 }
                 HorizontalDivider()
                 LazyColumn(
@@ -404,9 +397,8 @@ fun GitScreen(
     }
 
     if (repositoriesVisible) {
-        ModalBottomSheet(
+        GlassDialog(
             onDismissRequest = { repositoriesVisible = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             GitHubRepositorySheet(
                 state = state,
@@ -434,10 +426,8 @@ fun GitScreen(
     }
 
     if (localRepositoriesVisible) {
-        ModalBottomSheet(
+        GlassDialog(
             onDismissRequest = { localRepositoriesVisible = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface,
         ) {
             Text(
                 "切换仓库",
@@ -483,396 +473,358 @@ fun GitScreen(
         }
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f).clickable { localRepositoriesVisible = true }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            state.workspacePath.trimEnd('/').substringAfterLast('/'),
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(Icons.Filled.ArrowDropDown, "切换仓库", Modifier.size(18.dp))
-                    }
-                    Text(
-                        state.workspacePath,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(onClick = onRefresh, enabled = !state.gitLoading) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "刷新 Git", Modifier.size(22.dp))
+    LiquidWorkspace(modifier, header = { backdrop ->
+        WorkspaceToolbar(
+            backdrop = backdrop,
+            title = workspaceDisplayName(state.workspacePath).ifBlank { "Git" },
+            subtitle = if (git.isRepository && section == GitSection.LOCAL)
+                "已暂存 ${git.staged.size} · 更改 ${git.changes.size}" else state.workspacePath,
+            onTitleClick = { localRepositoriesVisible = true }, clickLabel = "切换仓库",
+        ) {
+            if (git.isRepository && section == GitSection.LOCAL) {
+                AssistChip(
+                    onClick = { branchDialog = true },
+                    modifier = Modifier.widthIn(max = 108.dp),
+                    border = null,
+                    label = { Text(git.branch.ifBlank { "分支" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = { Icon(Icons.Filled.ArrowDropDown, "切换分支", Modifier.size(16.dp)) },
+                )
+                IconButton(onClick = { historyVisible = true }) {
+                    Icon(Icons.Filled.History, "提交历史", Modifier.size(21.dp))
                 }
             }
-        }
-        item {
-            SecondaryTabRow(
-                selectedTabIndex = section.ordinal,
-                containerColor = MaterialTheme.colorScheme.background,
-                divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) },
-            ) {
-                Tab(selected = section == GitSection.LOCAL,
-                    onClick = { section = GitSection.LOCAL }, text = { Text("本地") })
-                Tab(selected = section == GitSection.REMOTE,
-                    onClick = { section = GitSection.REMOTE }, text = { Text("远程") })
+            IconButton(onClick = onRefresh, enabled = !state.gitLoading) {
+                Icon(Icons.Filled.Refresh, "刷新 Git", Modifier.size(22.dp))
             }
         }
-        if (section == GitSection.REMOTE) item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+    }) { chrome ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp,
+                top = chrome.calculateTopPadding() + 6.dp, bottom = 12.dp + dockClearance),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                LiquidSegments(listOf("本地", "远程"), section.ordinal) { section = GitSection.entries[it] }
+            }
+            if (section == GitSection.REMOTE) item {
+                WorkspaceGroup {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (activeGitAccount == null) "GitHub 登录" else "GitHub 账号",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    if (activeGitAccount == null) {
+                                        "登录后可浏览并克隆 GitHub 仓库"
+                                    } else {
+                                        "已登录 ${activeGitAccount.label}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (activeGitAccount != null) {
+                                TextButton(onClick = { onGitAccountRemoved(activeGitAccount.id) }) {
+                                    Text("退出登录")
+                                }
+                            } else if (state.githubLoginRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else if (state.githubOAuthClientConfigured) {
+                                Button(onClick = onGitHubLogin) {
+                                    Text("使用 GitHub 登录")
+                                }
+                            }
+                        }
+                        if (activeGitAccount == null && !state.githubOAuthClientConfigured) {
                             Text(
-                                if (activeGitAccount == null) "GitHub 登录" else "GitHub 账号",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Text(
-                                if (activeGitAccount == null) {
-                                    "登录后可浏览并克隆 GitHub 仓库"
-                                } else {
-                                    "已登录 ${activeGitAccount.label}"
-                                },
+                                "连接 GitHub 需要 OAuth Client ID，可在 GitHub 开发者设置中创建。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                        if (activeGitAccount != null) {
-                            TextButton(onClick = { onGitAccountRemoved(activeGitAccount.id) }) {
-                                Text("退出登录")
-                            }
-                        } else if (state.githubLoginRunning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
+                            GlassField(
+                                value = githubClientId,
+                                onValueChange = { githubClientId = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("GitHub OAuth Client ID") },
+                                singleLine = true,
                             )
-                        } else if (state.githubOAuthClientConfigured) {
-                            Button(onClick = onGitHubLogin) {
-                                Text("使用 GitHub 登录")
-                            }
-                        }
-                    }
-                    if (activeGitAccount == null && !state.githubOAuthClientConfigured) {
-                        Text(
-                            "连接 GitHub 需要 OAuth Client ID，可在 GitHub 开发者设置中创建。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(
-                            value = githubClientId,
-                            onValueChange = { githubClientId = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("GitHub OAuth Client ID") },
-                            singleLine = true,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(
-                                                Intent.ACTION_VIEW,
-                                                Uri.parse(
-                                                    "https://github.com/settings/applications/new",
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse(
+                                                        "https://github.com/settings/applications/new",
+                                                    ),
                                                 ),
-                                            ),
-                                        )
-                                    }
-                                },
-                            ) { Text("创建 OAuth App") }
-                            Button(
-                                onClick = {
-                                    onSaveGitHubClientId(githubClientId)
-                                    githubClientId = ""
-                                },
-                                enabled = githubClientId.isNotBlank(),
-                            ) { Text("保存 Client ID") }
-                        }
-                    }
-                    state.githubLoginError?.let { error ->
-                        Text(
-                            error,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-        }
-        if (section == GitSection.REMOTE) item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("GitHub 仓库", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "显示当前账号可访问的仓库，点选即可克隆",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (state.activeGitAccountId != null) {
-                            IconButton(
-                                onClick = onRefreshGitHubRepositories,
-                                enabled = !state.githubRepositoriesLoading,
-                            ) {
-                                Icon(Icons.Filled.Refresh, contentDescription = "刷新仓库")
+                                            )
+                                        }
+                                    },
+                                ) { Text("创建 OAuth App") }
+                                Button(
+                                    onClick = {
+                                        onSaveGitHubClientId(githubClientId)
+                                        githubClientId = ""
+                                    },
+                                    enabled = githubClientId.isNotBlank(),
+                                ) { Text("保存 Client ID") }
                             }
                         }
-                    }
-                    if (state.activeGitAccountId == null) {
-                        Text(
-                            "登录 GitHub 后显示仓库",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        if (state.githubRepositoriesLoading) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
-                        }
-                        Text(
-                            "可访问 ${state.githubRepositories.size} 个仓库",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        state.githubRepositoriesError?.let { error ->
+                        state.githubLoginError?.let { error ->
                             Text(
                                 error,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
-                        Button(
-                            onClick = {
-                                repositoriesVisible = true
-                                onRefreshGitHubRepositories()
-                            },
-                            enabled = !state.githubRepositoriesLoading,
-                        ) {
-                            Text("浏览仓库")
-                        }
                     }
                 }
             }
-        }
-        if (state.gitLoading) {
-            item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        }
-        state.gitError?.let { error ->
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Text(
-                        error,
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-            }
-        }
-        if (!git.isRepository) {
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            if (section == GitSection.REMOTE) item {
+                WorkspaceGroup {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (section == GitSection.LOCAL) {
-                            Text("当前工作区不是 Git 仓库", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "可以在这里初始化本地仓库，或去远程页面克隆已有仓库。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(onClick = onInit) { Text("初始化本地仓库") }
-                                OutlinedButton(
-                                    onClick = { section = GitSection.REMOTE },
-                                ) { Text("前往远程") }
-                            }
-                        } else {
-                            Text("克隆远程仓库", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                if (state.activeGitAccountId == null) {
-                                    "先登录 GitHub，随后可浏览账号中的仓库并直接克隆。"
-                                } else {
-                                    "当前账号已连接，可以浏览仓库，也可以输入公开仓库 URL。"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedButton(
-                                onClick = { cloneDialog = true },
-                                enabled = !state.gitLoading,
-                            ) { Text("按 URL 克隆") }
-                        }
-                    }
-                }
-            }
-        }
-        if (section == GitSection.LOCAL && git.isRepository) {
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(git.branch.ifBlank { "未创建分支" }, style = MaterialTheme.typography.titleSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("GitHub 仓库", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "显示当前账号可访问的仓库，点选即可克隆",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (state.activeGitAccountId != null) {
+                                IconButton(
+                                    onClick = onRefreshGitHubRepositories,
+                                    enabled = !state.githubRepositoriesLoading,
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "刷新仓库")
+                                }
+                            }
+                        }
+                        if (state.activeGitAccountId == null) {
                             Text(
-                                "已暂存 ${git.staged.size} · 更改 ${git.changes.size}",
+                                "登录 GitHub 后显示仓库",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        } else {
+                            if (state.githubRepositoriesLoading) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                            Text(
+                                "可访问 ${state.githubRepositories.size} 个仓库",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            state.githubRepositoriesError?.let { error ->
+                                Text(
+                                    error,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    repositoriesVisible = true
+                                    onRefreshGitHubRepositories()
+                                },
+                                enabled = !state.githubRepositoriesLoading,
+                            ) {
+                                Text("浏览仓库")
+                            }
                         }
-                        AssistChip(
-                            onClick = { branchDialog = true },
-                            label = { Text("分支") },
+                    }
+                }
+            }
+            if (state.gitLoading) {
+                item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            }
+            state.gitError?.let { error ->
+                item {
+                    WorkspaceGroup {
+                        Text(
+                            error,
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
                         )
-                        IconButton(onClick = { historyVisible = true }) {
-                            Icon(Icons.Filled.History, contentDescription = "提交历史")
+                    }
+                }
+            }
+            if (!git.isRepository) {
+                item {
+                    WorkspaceGroup {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (section == GitSection.LOCAL) {
+                                Text("当前工作区不是 Git 仓库", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "可以在这里初始化本地仓库，或去远程页面克隆已有仓库。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(onClick = onInit) { Text("初始化本地仓库") }
+                                    OutlinedButton(
+                                        onClick = { section = GitSection.REMOTE },
+                                    ) { Text("前往远程") }
+                                }
+                            } else {
+                                Text("克隆远程仓库", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    if (state.activeGitAccountId == null) {
+                                        "先登录 GitHub，随后可浏览账号中的仓库并直接克隆。"
+                                    } else {
+                                        "当前账号已连接，可以浏览仓库，也可以输入公开仓库 URL。"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = { cloneDialog = true },
+                                    enabled = !state.gitLoading,
+                                ) { Text("按 URL 克隆") }
+                            }
                         }
                     }
                 }
             }
-        }
-        if (section == GitSection.LOCAL && git.isRepository && git.staged.isNotEmpty()) {
-            item {
-                SectionHeader("已暂存 · ${git.staged.size}", null)
-            }
-            items(git.staged, key = { "staged:${it.path}" }, contentType = { "change" }) { change ->
-                GitChangeRow(
-                    change = change, action = "取消暂存", enabled = !state.gitLoading,
-                    onOpen = { onOpenDiff(change) }, onAction = { onUnstage(change) },
-                    onDiscard = { discardTarget = change },
-                )
-            }
-        }
-        if (section == GitSection.LOCAL && git.isRepository && git.changes.isNotEmpty()) {
-            item {
-                ChangesHeader(
-                    count = git.changes.size, enabled = !state.gitLoading, onStageAll = onStageAll,
-                    onDiscardAll = { discardAllTarget = (git.changes + git.staged).distinctBy { it.path } },
-                )
-            }
-            items(git.changes, key = { "working:${it.path}" }, contentType = { "change" }) { change ->
-                GitChangeRow(
-                    change = change, action = "暂存", enabled = !state.gitLoading,
-                    onOpen = { onOpenDiff(change) }, onAction = { onStage(change) },
-                    onDiscard = { discardTarget = change },
-                )
-            }
-        }
-        if (
-            section == GitSection.LOCAL &&
-            git.isRepository &&
-            git.staged.isEmpty() &&
-            git.changes.isEmpty()
-        ) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Outlined.CheckCircle, null, Modifier.size(28.dp),
-                        tint = MaterialTheme.colorScheme.primary)
-                    Text("没有待提交的改动", style = MaterialTheme.typography.bodyMedium)
-                    Text("文件修改后会显示在这里", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (section == GitSection.LOCAL && git.isRepository && git.staged.isNotEmpty()) {
+                item {
+                    SectionHeader("已暂存 · ${git.staged.size}", null)
                 }
-            }
-        }
-        if (section == GitSection.LOCAL && git.isRepository &&
-            (git.changes.isNotEmpty() || git.staged.isNotEmpty() || commitMessage.isNotBlank())) item {
-            OutlinedTextField(
-                value = commitMessage,
-                onValueChange = { commitMessage = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("提交说明") },
-                minLines = 1,
-                maxLines = 4,
-                shape = RoundedCornerShape(14.dp),
-            )
-        }
-        if (section == GitSection.LOCAL && git.isRepository &&
-            (git.changes.isNotEmpty() || git.staged.isNotEmpty() || commitMessage.isNotBlank())) item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = {
-                        onCommit(commitMessage)
-                        commitMessage = ""
-                    },
-                    enabled = commitMessage.isNotBlank() && git.staged.isNotEmpty() &&
-                        !state.gitLoading,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("提交")
-                }
-            }
-        }
-        if (section == GitSection.REMOTE && git.isRepository) item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("远程同步", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        when {
-                            !git.hasUpstream -> "当前分支尚未设置远程分支"
-                            git.ahead == 0 && git.behind == 0 ->
-                                "已与 ${git.upstream} 同步"
-                            else -> "本地待推送 ↑${git.ahead} · 远程待拉取 ↓${git.behind}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                items(git.staged, key = { "staged:${it.path}" }, contentType = { "change" }) { change ->
+                    GitChangeRow(
+                        change = change, action = "取消暂存", enabled = !state.gitLoading,
+                        onOpen = { onOpenDiff(change) }, onAction = { onUnstage(change) },
+                        onDiscard = { discardTarget = change },
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = onPull,
-                            enabled = !state.gitLoading,
-                        ) { Text("拉取") }
-                        OutlinedButton(
-                            onClick = onPush,
-                            enabled = !state.gitLoading,
-                        ) { Text("推送") }
+                }
+            }
+            if (section == GitSection.LOCAL && git.isRepository && git.changes.isNotEmpty()) {
+                item {
+                    ChangesHeader(
+                        count = git.changes.size, enabled = !state.gitLoading, onStageAll = onStageAll,
+                        onDiscardAll = { discardAllTarget = (git.changes + git.staged).distinctBy { it.path } },
+                    )
+                }
+                items(git.changes, key = { "working:${it.path}" }, contentType = { "change" }) { change ->
+                    GitChangeRow(
+                        change = change, action = "暂存", enabled = !state.gitLoading,
+                        onOpen = { onOpenDiff(change) }, onAction = { onStage(change) },
+                        onDiscard = { discardTarget = change },
+                    )
+                }
+            }
+            if (
+                section == GitSection.LOCAL &&
+                git.isRepository &&
+                git.staged.isEmpty() &&
+                git.changes.isEmpty()
+            ) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Outlined.CheckCircle, null, Modifier.size(28.dp),
+                            tint = MaterialTheme.colorScheme.primary)
+                        Text("没有待提交的改动", style = MaterialTheme.typography.bodyMedium)
+                        Text("文件修改后会显示在这里", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-        }
-        if (section == GitSection.REMOTE && git.isRepository) item {
-            OutlinedButton(
-                onClick = { cloneDialog = true },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !state.gitLoading,
-            ) {
-                Text("克隆另一个仓库")
+            if (section == GitSection.LOCAL && git.isRepository &&
+                (git.changes.isNotEmpty() || git.staged.isNotEmpty() || commitMessage.isNotBlank())) item {
+                GlassField(
+                    value = commitMessage,
+                    onValueChange = { commitMessage = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("提交说明") },
+                    minLines = 1,
+                    maxLines = 4,
+                )
+            }
+            if (section == GitSection.LOCAL && git.isRepository &&
+                (git.changes.isNotEmpty() || git.staged.isNotEmpty() || commitMessage.isNotBlank())) item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            onCommit(commitMessage)
+                            commitMessage = ""
+                        },
+                        enabled = commitMessage.isNotBlank() && git.staged.isNotEmpty() &&
+                            !state.gitLoading,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("提交")
+                    }
+                }
+            }
+            if (section == GitSection.REMOTE && git.isRepository) item {
+                WorkspaceGroup {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("远程同步", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            when {
+                                !git.hasUpstream -> "当前分支尚未设置远程分支"
+                                git.ahead == 0 && git.behind == 0 ->
+                                    "已与 ${git.upstream} 同步"
+                                else -> "本地待推送 ↑${git.ahead} · 远程待拉取 ↓${git.behind}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onPull,
+                                enabled = !state.gitLoading,
+                            ) { Text("拉取") }
+                            OutlinedButton(
+                                onClick = onPush,
+                                enabled = !state.gitLoading,
+                            ) { Text("推送") }
+                        }
+                    }
+                }
+            }
+            if (section == GitSection.REMOTE && git.isRepository) item {
+                OutlinedButton(
+                    onClick = { cloneDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.gitLoading,
+                ) {
+                    Text("克隆另一个仓库")
+                }
             }
         }
     }
@@ -909,14 +861,8 @@ private fun GitChangeRow(
     onDiscard: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onOpen),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        tonalElevation = 1.dp,
-    ) {
+    Box(Modifier.fillMaxWidth().liquidGlass(radius = 18.dp, elevation = 1.dp)
+        .clickable(enabled = enabled, onClick = onOpen)) {
         Row(
             modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -948,7 +894,7 @@ private fun GitChangeRow(
                 IconButton(onClick = { menu = true }, enabled = enabled) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多操作", Modifier.size(18.dp))
                 }
-                DropdownMenu(menu, { menu = false }) {
+                GlassDropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem(
                         text = {
                             Text("撤销改动", color = MaterialTheme.colorScheme.error)
@@ -1045,7 +991,7 @@ private fun CommitActionsDialog(
     onCopy: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("提交操作") },
         text = {
@@ -1078,7 +1024,7 @@ private fun CommitActionsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(onClick = LocalGlassDismiss.current) { Text("关闭") }
         },
     )
 }
@@ -1096,17 +1042,13 @@ private fun CommitRow(
 ) {
     Surface(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxWidth().liquidGlass(radius = 16.dp, elevation = 0.dp, focused = expanded)
             .combinedClickable(
                 onClick = onToggle,
                 onLongClick = onLongPress,
             ),
-        shape = RoundedCornerShape(12.dp),
-        color = if (expanded) {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1302,10 +1244,10 @@ private fun GitHubRepositorySheet(
             items(state.githubRepositories, key = { it.fullName }) { repository ->
                 Surface(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxWidth().liquidGlass(radius = 16.dp, elevation = 0.dp)
                         .clickable { onClone(repository) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    color = androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1376,7 +1318,7 @@ private fun GitHubDeviceLoginDialog(
     onCopyCode: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onCancel,
         title = { Text("登录 GitHub") },
         text = {
@@ -1445,7 +1387,7 @@ private fun GitHubDeviceLoginDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) { Text("取消登录") }
+            TextButton(onClick = LocalGlassDismiss.current) { Text("取消登录") }
         },
     )
 }
@@ -1486,7 +1428,7 @@ private fun CloneDialog(
             loading = false
         }
     }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("克隆 Git 仓库") },
         text = {
@@ -1494,9 +1436,9 @@ private fun CloneDialog(
                 Text("自动读取远程分支，私有 GitHub 仓库复用当前登录账号。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value = url, onValueChange = { url = it; branches = emptyList(); selectedBranch = "" },
+                GlassField(value = url, onValueChange = { url = it; branches = emptyList(); selectedBranch = "" },
                     label = { Text("仓库 URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(value = folder, onValueChange = { folder = it },
+                GlassField(value = folder, onValueChange = { folder = it },
                     label = { Text("目录名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 if (loading) {
                     Text("正在读取远程分支…")
@@ -1510,7 +1452,7 @@ private fun CloneDialog(
                         Text(if (selectedBranch.isBlank()) "选择分支" else "分支：$selectedBranch")
                         Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                     }
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+                    GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
                         modifier = Modifier.heightIn(max = 300.dp)) {
                         branches.forEach { branch ->
                             DropdownMenuItem(text = { Text(branch) }, onClick = {
@@ -1530,7 +1472,7 @@ private fun CloneDialog(
                     onDismiss()
                 }) { Text("克隆") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
     )
 }
 
@@ -1543,12 +1485,12 @@ private fun BranchDialog(
 ) {
     var creating by rememberSaveable { mutableStateOf(false) }
     var newBranch by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (creating) "新建分支" else "切换分支") },
         text = {
             if (creating) {
-                OutlinedTextField(
+                GlassField(
                     value = newBranch,
                     onValueChange = { newBranch = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -1592,7 +1534,7 @@ private fun BranchDialog(
             if (creating) {
                 TextButton(onClick = { creating = false }) { Text("返回") }
             } else {
-                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = LocalGlassDismiss.current) { Text("取消") }
             }
         },
     )

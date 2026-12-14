@@ -768,7 +768,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val welcome = ChatEntry(
             id = nextId.getAndIncrement(),
             role = ChatRole.ASSISTANT,
-            content = "新对话已开始。可以让我检查项目、改代码并运行测试。",
+            content = NEW_CONVERSATION_GREETING,
             timestamp = now,
         )
         val conversation = StoredConversation(

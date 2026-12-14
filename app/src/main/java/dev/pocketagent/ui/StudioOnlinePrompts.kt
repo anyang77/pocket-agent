@@ -60,12 +60,12 @@ internal fun StudioOnlinePrompts(
             error = "目录暂时无法读取，可能是网络、GitHub 限流或来源格式变化。可重试或打开仓库查看。"
         } finally { loading = false }
     }
-    if (replace) AlertDialog(
+    if (replace) GlassAlertDialog(
         onDismissRequest = { replace = false },
         title = { Text("替换当前草稿？") },
         text = { Text("仅替换提示词，保留当前模型、画幅和张数，不会发起生成。") },
         confirmButton = { TextButton(enabled = enabled && canApplyStudioPrompt(draft), onClick = { replace = false; onApply(draft.trim()) }) { Text("替换草稿") } },
-        dismissButton = { TextButton(onClick = { replace = false }) { Text("保留草稿") } },
+        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("保留草稿") } },
     )
     Column(modifier.fillMaxWidth()) {
         LazyColumn(
@@ -77,7 +77,7 @@ internal fun StudioOnlinePrompts(
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         studioPromptSources.forEach { item ->
-                            FilterChip(selected = sourceId == item.id, onClick = { sourceId = item.id; selectedId = null; query = "" }, label = { Text(item.title) })
+                            GlassChoice(selected = sourceId == item.id, onClick = { sourceId = item.id; selectedId = null; query = "" }, label = { Text(item.title) })
                         }
                     }
                 }
@@ -103,7 +103,7 @@ internal fun StudioOnlinePrompts(
                     TextButton(onClick = { requestRefresh() }, enabled = allowNetwork && !loading) { Text("重新读取") }
                 } }
                 if (entries.isNotEmpty()) {
-                    item { OutlinedTextField(value = query, onValueChange = { query = it.take(200) },
+                    item { GlassField(value = query, onValueChange = { query = it.take(200) },
                         label = { Text("搜索在线提示词") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
                     val choices = entries.filter { it.matches(query) }
                     item { Text("${choices.size} 条 · 当前目录最多展示 500 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -130,7 +130,7 @@ internal fun StudioOnlinePrompts(
                 }
                 if (selected.description.isNotBlank()) item { Text(selected.description, style = MaterialTheme.typography.bodyMedium) }
                 item {
-                    OutlinedTextField(value = draft, onValueChange = { draft = it.take(20_000) }, label = { Text("提示词 · 使用前可编辑") },
+                    GlassField(value = draft, onValueChange = { draft = it.take(20_000) }, label = { Text("提示词 · 使用前可编辑") },
                         modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 12,
                         isError = draft.length > 16_000,
                         supportingText = {

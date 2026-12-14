@@ -1,6 +1,11 @@
 package dev.pocketagent.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,13 +35,15 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ComposerCommandPanel(
     state: AppUiState,
+    onAddImage: () -> Unit,
+    onMentionFile: () -> Unit,
     onCompact: () -> Unit,
     onCommand: (String) -> Unit,
 ) {
     val changedFiles = (state.gitState.changes + state.gitState.staged)
         .distinct().size
     Column(
-        Modifier.fillMaxWidth().navigationBarsPadding()
+        Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
     ) {
         Text(
@@ -44,6 +51,23 @@ internal fun ComposerCommandPanel(
             Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             style = MaterialTheme.typography.titleMedium,
         )
+        CommandRow(
+            icon = Icons.Outlined.Image,
+            title = "添加图片",
+            detail = "从设备选择图片",
+            command = null,
+            enabled = !state.agentAttachmentsLoading && state.agentAttachments.count { it.isImage } < 4,
+            onClick = onAddImage,
+        )
+        CommandRow(
+            icon = Icons.Outlined.AlternateEmail,
+            title = "引用工作区文件",
+            detail = "输入文件名搜索",
+            command = "@",
+            enabled = !state.agentAttachmentsLoading,
+            onClick = onMentionFile,
+        )
+        HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
         CommandRow(
             icon = Icons.Outlined.Compress,
             title = "压缩上下文",
@@ -92,7 +116,7 @@ private fun CommandRow(
     icon: ImageVector,
     title: String,
     detail: String,
-    command: String,
+    command: String?,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
@@ -118,10 +142,12 @@ private fun CommandRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
             )
         }
-        Text(
-            command, style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        if (command != null) {
+            Text(
+                command, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

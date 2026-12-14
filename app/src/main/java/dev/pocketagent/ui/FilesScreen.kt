@@ -1,5 +1,6 @@
 package dev.pocketagent.ui
 
+import dev.pocketagent.ui.theme.liquidGlass
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,10 +59,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pocketagent.data.FileEntry
@@ -104,6 +102,7 @@ fun FilesScreen(
     onDeleteEntry: (String) -> Unit,
     onOpenWorkspacePicker: () -> Unit,
     modifier: Modifier = Modifier,
+    dockClearance: Dp = 0.dp,
 ) {
     state.editorOpenErrorPath?.let { path ->
         EditorEncodingPicker(
@@ -135,6 +134,7 @@ fun FilesScreen(
             onRenameEntry = onRenameEntry,
             onDeleteEntry = onDeleteEntry,
             modifier = modifier,
+            dockClearance = dockClearance,
         )
     } else androidx.compose.runtime.key(state.currentConversationId, state.workspacePath) {
         Editor(
@@ -169,6 +169,7 @@ private fun FileList(
     onRenameEntry: (String, String) -> Unit,
     onDeleteEntry: (String) -> Unit,
     modifier: Modifier,
+    dockClearance: Dp,
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(state.currentConversationId, state.workspacePath, state.currentDirectory) {
@@ -176,6 +177,9 @@ private fun FileList(
     }
     var query by rememberSaveable { mutableStateOf("") }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(searchVisible) {
+        if (searchVisible) listState.scrollToItem(0)
+    }
     var createDialog by rememberSaveable { mutableStateOf(false) }
     var renameEntry by remember { mutableStateOf<FileEntry?>(null) }
     var deleteEntry by remember { mutableStateOf<FileEntry?>(null) }
@@ -206,7 +210,7 @@ private fun FileList(
         )
     }
     deleteEntry?.let { entry ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { deleteEntry = null },
             title = { Text("确认删除") },
             text = {
@@ -225,19 +229,20 @@ private fun FileList(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteEntry = null }) { Text("取消") }
+                TextButton(onClick = LocalGlassDismiss.current) { Text("取消") }
             },
         )
     }
 
     BackHandler(enabled = state.currentDirectory != ".") { onGoParent() }
 
-    Column(modifier.background(MaterialTheme.colorScheme.surface)) {
-        Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(start = 20.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    LiquidWorkspace(modifier, header = { backdrop ->
+        WorkspaceToolbar(
+            backdrop = backdrop,
+            title = workspaceDisplayName(state.workspacePath).ifBlank { "文件" },
+            subtitle = state.workspacePath.ifBlank { "选择工作区" },
+            onTitleClick = onOpenWorkspacePicker, clickLabel = "切换工作区",
         ) {
-            Text("文件", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             IconButton(onClick = {
                 searchVisible = !searchVisible
                 if (!searchVisible) query = ""
@@ -245,69 +250,55 @@ private fun FileList(
             IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, "刷新", Modifier.size(21.dp)) }
             IconButton(onClick = { createDialog = true }) { Icon(Icons.Outlined.Add, "新建", Modifier.size(23.dp)) }
         }
-        Surface(
-            onClick = onOpenWorkspacePicker,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(9.dp)) {
-                    Icon(Icons.Outlined.Workspaces, null, Modifier.padding(8.dp).size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(state.workspacePath.trimEnd('/').substringAfterLast('/').ifBlank { "工作区" },
-                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(state.workspacePath, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Icon(Icons.Outlined.UnfoldMore, "切换工作区", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        state.workspaceError?.let { error ->
-            Text(error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
-        if (state.currentDirectory != ".") {
-            DirectoryBreadcrumb(state.workspacePath, state.currentDirectory, onOpenDirectory, onGoParent)
-        }
-        if (searchVisible) OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
-            placeholder = { Text("搜索当前目录") }, singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium,
-            leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(20.dp)) },
-            trailingIcon = { IconButton(onClick = { query = ""; searchVisible = false }) { Icon(Icons.Filled.Close, "关闭搜索", Modifier.size(20.dp)) } },
-            shape = RoundedCornerShape(12.dp),
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), thickness = 0.5.dp)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (query.isBlank()) "${filteredFiles.count { it.isDirectory }} 个文件夹 · ${filteredFiles.count { !it.isDirectory }} 个文件" else "${filteredFiles.size} 个搜索结果",
-                Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (filteredFiles.isEmpty()) {
-            Column(Modifier.fillMaxWidth().weight(1f).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(20.dp)) {
-                    Icon(if (query.isBlank()) Icons.Outlined.FolderOpen else Icons.Outlined.SearchOff, null,
-                        Modifier.padding(20.dp).size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(if (query.isBlank()) "此文件夹为空" else "没有找到匹配的文件", Modifier.padding(top = 18.dp), style = MaterialTheme.typography.titleSmall)
-                Text(if (query.isBlank()) "新建文件或文件夹，开始整理项目" else "试试其他名称，或清除搜索条件", Modifier.padding(top = 6.dp),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { if (query.isBlank()) createDialog = true else { query = ""; searchVisible = false } }, Modifier.padding(top = 8.dp)) {
-                    Text(if (query.isBlank()) "新建" else "清除搜索")
+    }) { chrome ->
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = chrome.calculateTopPadding(), bottom = dockClearance + 6.dp)) {
+            item(key = "controls:") {
+                Column {
+                    state.workspaceError?.let { error ->
+                        Text(error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (state.currentDirectory != ".") {
+                        DirectoryBreadcrumb(state.workspacePath, state.currentDirectory, onOpenDirectory, onGoParent)
+                    }
+                    if (searchVisible) GlassField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
+                        placeholder = { Text("搜索当前目录") }, singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(20.dp)) },
+                        trailingIcon = { IconButton(onClick = { query = ""; searchVisible = false }) { Icon(Icons.Filled.Close, "关闭搜索", Modifier.size(20.dp)) } },
+                    )
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (query.isBlank()) "${filteredFiles.count { it.isDirectory }} 个文件夹 · ${filteredFiles.count { !it.isDirectory }} 个文件" else "${filteredFiles.size} 个搜索结果",
+                            Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
-        } else LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
-            items(filteredFiles, key = { it.relativePath }) { entry ->
-                FileBrowserRow(entry,
-                    onOpen = { if (entry.isDirectory) onOpenDirectory(entry.relativePath) else onOpenFile(entry.relativePath) },
-                    onRename = { renameEntry = entry }, onDelete = { deleteEntry = entry })
+            if (filteredFiles.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.liquidGlass(20.dp, 1.dp)) {
+                        Icon(if (query.isBlank()) Icons.Outlined.FolderOpen else Icons.Outlined.SearchOff, null,
+                            Modifier.padding(20.dp).size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(if (query.isBlank()) "此文件夹为空" else "没有找到匹配的文件", Modifier.padding(top = 18.dp), style = MaterialTheme.typography.titleSmall)
+                    Text(if (query.isBlank()) "新建文件或文件夹，开始整理项目" else "试试其他名称，或清除搜索条件", Modifier.padding(top = 6.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { if (query.isBlank()) createDialog = true else { query = ""; searchVisible = false } }, Modifier.padding(top = 8.dp)) {
+                        Text(if (query.isBlank()) "新建" else "清除搜索")
+                    }
+                }
+            } else {
+                items(filteredFiles, key = { "file:${it.relativePath}" }) { entry ->
+                    FileBrowserRow(entry,
+                        onOpen = { if (entry.isDirectory) onOpenDirectory(entry.relativePath) else onOpenFile(entry.relativePath) },
+                        onRename = { renameEntry = entry }, onDelete = { deleteEntry = entry })
+                }
             }
         }
     }
-
 }
 
 @Composable
@@ -375,10 +366,10 @@ private fun FileBrowserRow(entry: FileEntry, onOpen: () -> Unit, onRename: () ->
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = { menu = true })
-        .heightIn(min = 64.dp).padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        .heightIn(min = 57.dp).padding(start = 13.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(color = tint.copy(alpha = 0.09f), shape = RoundedCornerShape(10.dp)) {
-            Icon(icon, null, Modifier.padding(8.dp).size(22.dp), tint = tint)
+            Icon(icon, null, Modifier.padding(8.dp).size(19.dp), tint = tint)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -389,7 +380,7 @@ private fun FileBrowserRow(entry: FileEntry, onOpen: () -> Unit, onRename: () ->
             IconButton(onClick = { menu = true }, modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Filled.MoreVert, "更多操作：$name", Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            DropdownMenu(menu, { menu = false }) {
+            GlassDropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem(text = { Text("重命名") }, leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)) },
                     onClick = { menu = false; onRename() })
                 DropdownMenuItem(text = { Text("删除", color = MaterialTheme.colorScheme.error) },
@@ -408,12 +399,12 @@ private fun CreateEntryDialog(
 ) {
     var name by rememberSaveable { mutableStateOf("") }
     var directory by rememberSaveable { mutableStateOf(false) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                GlassField(
                     value = name,
                     onValueChange = { name = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -424,9 +415,9 @@ private fun CreateEntryDialog(
                     singleLine = true,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !directory, onClick = { directory = false }, label = { Text("文件") },
+                    GlassChoice(selected = !directory, onClick = { directory = false }, label = { Text("文件") },
                         leadingIcon = { Icon(Icons.Outlined.Description, null, Modifier.size(17.dp)) })
-                    FilterChip(selected = directory, onClick = { directory = true }, label = { Text("文件夹") },
+                    GlassChoice(selected = directory, onClick = { directory = true }, label = { Text("文件夹") },
                         leadingIcon = { Icon(Icons.Outlined.Folder, null, Modifier.size(17.dp)) })
                 }
             }
@@ -437,7 +428,7 @@ private fun CreateEntryDialog(
                 enabled = name.isNotBlank(),
             ) { Text("创建") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
     )
 }
 
@@ -448,11 +439,11 @@ private fun RenameEntryDialog(
     onRename: (String) -> Unit,
 ) {
     var name by rememberSaveable(currentName) { mutableStateOf(currentName) }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("重命名") },
         text = {
-            OutlinedTextField(
+            GlassField(
                 value = name,
                 onValueChange = { name = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -466,7 +457,7 @@ private fun RenameEntryDialog(
                 enabled = name.isNotBlank() && name.trim() != currentName,
             ) { Text("重命名") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
     )
 }
 
@@ -478,7 +469,7 @@ internal fun WorkspaceDirectoryPicker(
     onClose: () -> Unit,
 ) {
     val parent = File(state.workspacePickerPath).parentFile?.absolutePath
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onClose,
         title = { Text("选择当前对话的工作区") },
         text = {
@@ -564,7 +555,7 @@ internal fun WorkspaceDirectoryPicker(
             }
         },
         dismissButton = {
-            TextButton(onClick = onClose) { Text("取消") }
+            TextButton(onClick = LocalGlassDismiss.current) { Text("取消") }
         },
     )
 }
@@ -615,7 +606,7 @@ private fun Editor(
         )
     }
     selectedEncoding?.let { target ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { selectedEncoding = null; encodingAction = null },
             title = { Text(if (encodingAction == "reload") "重新打开文件？" else "转换并保存？") },
             text = { Text(if (encodingAction == "reload")
@@ -629,7 +620,7 @@ private fun Editor(
                     encodingAction = null
                 }) { Text(if (encodingAction == "reload") "重新打开" else "转换并保存") }
             },
-            dismissButton = { TextButton(onClick = { selectedEncoding = null; encodingAction = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
         )
     }
     LaunchedEffect(dirty, revision) {
@@ -655,11 +646,12 @@ private fun Editor(
             onDismiss = { showProblems = false },
         )
     }
-    Column(modifier.imePadding()) {
+    Column(modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 3.dp),
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .liquidGlass(radius = 24.dp, elevation = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
@@ -733,7 +725,7 @@ private fun Editor(
                 IconButton(onClick = { editorMenuVisible = true }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Filled.MoreVert, "更多编辑操作", Modifier.size(20.dp))
                 }
-                DropdownMenu(
+                GlassDropdownMenu(
                     expanded = editorMenuVisible,
                     onDismissRequest = { editorMenuVisible = false },
                 ) {
@@ -861,7 +853,7 @@ private fun EditorEncodingPicker(
     onDismiss: () -> Unit,
     busy: Boolean,
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -884,7 +876,7 @@ private fun EditorEncodingPicker(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
     )
 }
 
@@ -929,7 +921,8 @@ private fun SymbolPad(
     val rows = if (expanded) expandedSymbolRows else listOf(compactSymbolKeys)
     Surface(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
+            .liquidGlass(radius = 19.dp, elevation = 2.dp)
             .pointerInput(expanded) {
                 var dragDistance = 0f
                 val threshold = 20.dp.toPx()
@@ -945,10 +938,10 @@ private fun SymbolPad(
                     },
                 )
             },
-        color = MaterialTheme.colorScheme.surface,
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(thickness = 0.5.dp)
             if (expanded) {
                 Box(
                     modifier = Modifier
@@ -1016,7 +1009,7 @@ private fun SyntaxDiagnosticsDialog(
     onFix: (EditorDiagnostic) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text("代码检查 · ${diagnostics.size}")
@@ -1068,7 +1061,7 @@ private fun SyntaxDiagnosticsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = LocalGlassDismiss.current) {
                 Text("关闭")
             }
         },
@@ -1088,7 +1081,7 @@ private fun ScriptOutputDialog(
     running: Boolean,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
@@ -1120,7 +1113,7 @@ private fun ScriptOutputDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = LocalGlassDismiss.current) {
                 Text(if (running) "后台运行" else "关闭")
             }
         },

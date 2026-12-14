@@ -35,12 +35,12 @@ internal fun OnlineExtensions(kind: String, state: AppUiState, actions: Extensio
     val defaultSource = if (skills) CatalogSources.skills.first() else CatalogSources.chineseMcp
     val source = if (catalog.kind == kind) catalog.source else defaultSource
     LaunchedEffect(kind) { actions.browseCatalog(kind, source, "", false) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassDialog(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (skills) "技能仓库" else "MCP 目录", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = actions.refreshCatalog, enabled = !catalog.loading && catalog.busy == null) { Icon(Icons.Outlined.Refresh, "刷新在线仓库") }
-                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "关闭在线仓库") }
+                IconButton(onClick = LocalGlassDismiss.current) { Icon(Icons.Outlined.Close, "关闭在线仓库") }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
@@ -48,7 +48,7 @@ internal fun OnlineExtensions(kind: String, state: AppUiState, actions: Extensio
                         Text(CatalogSources.labels[source] ?: source, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
                     }
-                    DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                    GlassDropdownMenu(sourceMenu, { sourceMenu = false }) {
                         (if (skills) catalog.sources else listOf(CatalogSources.chineseMcp, CatalogSources.officialMcp)).forEach { repo ->
                             DropdownMenuItem(text = { Column { Text(CatalogSources.labels[repo] ?: repo); if (repo != CatalogSources.officialMcp) Text(repo, style = MaterialTheme.typography.labelSmall) } },
                                 onClick = { sourceMenu = false; query = ""; actions.browseCatalog(kind, repo, "", false) })
@@ -58,7 +58,7 @@ internal fun OnlineExtensions(kind: String, state: AppUiState, actions: Extensio
                 }
                 if (source != CatalogSources.officialMcp) TextButton(onClick = { actions.readDocument(source) }) { Text("仓库文档") }
             }
-            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp), singleLine = true,
+            GlassField(query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp), singleLine = true,
                 placeholder = { Text(if (skills) "搜索技能名称或用途" else "搜索 MCP 名称、用途或分类") },
                 leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(20.dp)) },
                 trailingIcon = { if (!skills) IconButton(onClick = { actions.browseCatalog(kind, source, query, false) }) { Icon(Icons.Outlined.Search, "搜索") } },
@@ -94,19 +94,19 @@ internal fun OnlineExtensions(kind: String, state: AppUiState, actions: Extensio
     if (addSource) {
         var repo by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
-        AlertDialog(onDismissRequest = { addSource = false }, title = { Text("添加技能仓库") }, text = {
+        GlassAlertDialog(onDismissRequest = { addSource = false }, title = { Text("添加技能仓库") }, text = {
             Column {
-                OutlinedTextField(repo, { repo = it; error = null }, label = { Text("GitHub 仓库") }, placeholder = { Text("owner/repo") }, singleLine = true)
+                GlassField(repo, { repo = it; error = null }, label = { Text("GitHub 仓库") }, placeholder = { Text("owner/repo") }, singleLine = true)
                 error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         }, confirmButton = { TextButton(onClick = {
             try { val normalized = normalizeSkillRepository(repo); actions.browseCatalog(kind, normalized, "", false); addSource = false; query = "" }
             catch (failure: Exception) { error = failure.message }
-        }) { Text("添加") } }, dismissButton = { TextButton(onClick = { addSource = false }) { Text("取消") } })
+        }) { Text("添加") } }, dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
     }
     if (skills && catalog.selectedSkill != null) {
         val item = catalog.selectedSkill
-        ModalBottomSheet(onDismissRequest = { actions.inspectSkill(null) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        GlassDialog(onDismissRequest = { actions.inspectSkill(null) }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
                 Text(item.title.ifBlank { catalog.detail?.name ?: item.name }, style = MaterialTheme.typography.titleMedium)
                 Text("${item.repo} · ${item.revision.take(7)}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -133,7 +133,7 @@ internal fun OnlineExtensions(kind: String, state: AppUiState, actions: Extensio
     catalog.selectedServer?.let { item -> CatalogMcpDetail(item, state, actions) }
     catalog.documentRepo?.let { repo ->
         val uri = LocalUriHandler.current
-        ModalBottomSheet(onDismissRequest = { actions.readDocument(null) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        GlassDialog(onDismissRequest = { actions.readDocument(null) }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("仓库文档", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -192,7 +192,7 @@ private fun CatalogMcpDetail(item: CatalogMcp, state: AppUiState, actions: Exten
     val option = item.options.getOrNull(choice)
     val fields = remember(option) { option?.inputs().orEmpty() }
     val catalog = state.onlineCatalog
-    ModalBottomSheet(onDismissRequest = { actions.inspectServer(null) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassDialog(onDismissRequest = { actions.inspectServer(null) }) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(item.title, style = MaterialTheme.typography.titleMedium)
             if (item.version.isNotEmpty()) Text("版本 ${item.version}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -211,7 +211,7 @@ private fun CatalogMcpDetail(item: CatalogMcp, state: AppUiState, actions: Exten
                 }
             }
             fields.forEach { field ->
-                OutlinedTextField(values[field.key] ?: field.default, { values = values + (field.key to it); error = null }, Modifier.fillMaxWidth(),
+                GlassField(values[field.key] ?: field.default, { values = values + (field.key to it); error = null }, Modifier.fillMaxWidth(),
                     label = { Text(field.label + if (field.required) " *" else "（选填）") }, singleLine = true,
                     supportingText = { if (field.description.isNotBlank() || field.choices.isNotEmpty()) Text((field.description + if (field.choices.isNotEmpty()) " 可选：${field.choices.joinToString()}" else "").trim()) },
                     visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None)

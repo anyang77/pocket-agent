@@ -47,6 +47,21 @@ class TerminalSessionManager(
     private var attachedKey: Pair<Long, File>? = null
     private val terminalInput = StringBuilder()
     private var darkTheme = true
+    var followAppTheme by mutableStateOf(preferences.getBoolean("follow_app_theme", false))
+        private set
+    var expandedKeys by mutableStateOf(preferences.getBoolean("expanded_keys", true))
+        private set
+
+    fun toggleThemeMode() {
+        followAppTheme = !followAppTheme
+        preferences.edit().putBoolean("follow_app_theme", followAppTheme).apply()
+    }
+
+    fun toggleKeyRows() {
+        expandedKeys = !expandedKeys
+        preferences.edit().putBoolean("expanded_keys", expandedKeys).apply()
+    }
+
     var controlPressed by mutableStateOf(false)
         private set
     var altPressed by mutableStateOf(false)
@@ -153,7 +168,6 @@ class TerminalSessionManager(
         applyFontSize(newView)
         newView.setTypeface(Typeface.MONOSPACE)
         newView.setBackgroundColor(terminalBackgroundColor())
-        newView.setPadding(10, 10, 10, 10)
         newView.isFocusable = true
         newView.isFocusableInTouchMode = true
         newView.attachSession(currentSession())
@@ -370,8 +384,10 @@ class TerminalSessionManager(
         }
     }
 
-    private fun terminalBackgroundColor(): Int =
-        if (darkTheme) TERMINAL_DARK_BACKGROUND else TERMINAL_LIGHT_BACKGROUND
+    private fun terminalBackgroundColor(): Int = consoleBackground(darkTheme)
+
+    internal fun consoleBackground(dark: Boolean): Int =
+        if (dark) TERMINAL_DARK_BACKGROUND else TERMINAL_LIGHT_BACKGROUND
 
     companion object {
         private val DARK_PALETTE = intArrayOf(
@@ -415,8 +431,8 @@ class TerminalSessionManager(
         private const val TERMINAL_LIGHT_FOREGROUND = 0xFF1F2933.toInt()
         private const val TERMINAL_DARK_BACKGROUND = 0xFF090D12.toInt()
         private const val TERMINAL_LIGHT_BACKGROUND = 0xFFFFFFFF.toInt()
-        private const val TERMINAL_DARK_CURSOR = 0xFF8BE9C1.toInt()
-        private const val TERMINAL_LIGHT_CURSOR = 0xFF087F5B.toInt()
+        private const val TERMINAL_DARK_CURSOR = 0xFFAEC6FF.toInt()
+        private const val TERMINAL_LIGHT_CURSOR = 0xFF345ACC.toInt()
         private const val MIN_FONT_SP = 10
         private const val MAX_FONT_SP = 22
     }

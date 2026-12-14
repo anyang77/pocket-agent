@@ -1,32 +1,35 @@
 package dev.pocketagent.ui
 
 import dev.pocketagent.data.chatModelChoices
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import dev.pocketagent.ui.theme.liquidGlass
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.outlined.AddComment
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,17 +40,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.pocketagent.agent.TokenUsage
-import dev.pocketagent.agent.contextCompactionThreshold
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Model, execution and usage controls grouped by purpose instead of wrapped into one crowded strip. */
+/** Compact toolbar: conversation identity, one usage control, and conversation actions. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AgentHeaderBar(
     state: AppUiState,
@@ -68,313 +75,220 @@ fun AgentHeaderBar(
     onNewConversation: () -> Unit,
     onInheritConversation: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenImageStudio: () -> Unit,
     onOpenWorkspacePicker: () -> Unit,
 ) {
-    var modelMenuExpanded by rememberSaveable { mutableStateOf(false) }
-    var conversationMenuExpanded by rememberSaveable { mutableStateOf(false) }
-    var usageMenuExpanded by rememberSaveable { mutableStateOf(false) }
-
+    var contextVisible by rememberSaveable(state.currentConversationId) { mutableStateOf(false) }
+    var conversationMenuExpanded by rememberSaveable(state.currentConversationId) { mutableStateOf(false) }
+    var usageVisible by rememberSaveable(state.currentConversationId) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
     val activeProfile = state.modelProfiles.firstOrNull { it.id == state.activeProfileId }
-    val modelLabel = state.settings.model.ifBlank { "选择模型" }
-    // The engine publishes the real prompt size; fall back to the last response for older data.
-    val usedTokens = if (contextTokens > 0) {
-        contextTokens
-    } else {
-        latestRequestUsage?.promptTokens ?: 0
-    }
-    val safeLimit = contextLimit.coerceAtLeast(1)
-    val ratio = (usedTokens.toFloat() / safeLimit).coerceIn(0f, 1f)
+    val occupancy = contextOccupancy(contextTokens, latestRequestUsage?.promptTokens, contextLimit)
     val overallUsage = remember(sessionUsage, taskUsage) {
         listOfNotNull(sessionUsage, taskUsage).maxByOrNull { it.requests }
     }
     val overallCacheRate = overallUsage?.takeIf { it.cacheMetricsAvailable }?.cacheHitRate
-    val compactAt = contextCompactionThreshold(contextLimit)
-    val compactRatio = compactAt.toFloat() / safeLimit
+    fun closeContext() { contextVisible = false }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 3.dp, bottom = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(Modifier.weight(1f)) {
-                ModelControl(
-                    modelLabel = modelLabel,
-                    effortLabel = reasoningEffortLabel(state.settings.reasoningEffort),
-                    profileName = activeProfile?.name,
-                    agent = state.promptPresets.active,
-                    onClick = { modelMenuExpanded = true },
-                )
-                AgentDropdown(
-                    expanded = modelMenuExpanded,
-                    onDismiss = { modelMenuExpanded = false },
-                ) {
-                    ModelMenuContent(
-                        state = state,
-                        activeProfile = activeProfile,
-                        onProfileSelected = {
-                            onProfileSelected(it)
-                            modelMenuExpanded = false
-                        },
-                        onModelSelected = {
-                            onModelSelected(it)
-                            modelMenuExpanded = false
-                        },
-                        onReasoningEffortSelected = {
-                            onReasoningEffortSelected(it)
-                            modelMenuExpanded = false
-                        },
-                        onRefreshModels = {
-                            onRefreshModels()
-                            modelMenuExpanded = false
-                        },
-                        onPromptSelected = {
-                            onPromptSelected(it)
-                            modelMenuExpanded = false
-                        },
-                        onManagePrompts = {
-                            onManagePrompts()
-                            modelMenuExpanded = false
-                        },
+    Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = "切换模型、分组和思考等级") {
+                        usageVisible = false; contextVisible = true
+                    }
+                    .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        state.settings.model.ifBlank { "选择模型" },
+                        Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                 }
-            }
-
-            Box {
-                AgentPill(
-                    label = overallRateLabel(overallCacheRate),
-                    dotColor = null,
-                    active = false,
-                    onClick = { usageMenuExpanded = true },
+                val group = activeProfile?.name?.takeIf { it.isNotBlank() } ?: "未选择"
+                Text(
+                    "分组 $group  ·  思考 ${reasoningEffortLabel(state.settings.reasoningEffort)}",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                AgentDropdown(
-                    expanded = usageMenuExpanded,
-                    onDismiss = { usageMenuExpanded = false },
-                ) {
-                    UsageMenuContent(
-                        usage = latestRequestUsage,
-                        overall = overallUsage,
-                        overallRate = overallCacheRate,
-                        usedTokens = usedTokens,
-                        contextLimit = contextLimit,
-                        tokensPerSecond = tokensPerSecond,
-                    )
+            }
+            IconButton(onClick = onOpenHistory, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Outlined.History, "历史对话", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+            }
+            Box {
+                IconButton(onClick = { conversationMenuExpanded = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.Add, "对话菜单", Modifier.size(24.dp), tint = colors.onSurface)
                 }
-            }
-            AgentIconAction(
-                icon = Icons.Outlined.History,
-                contentDescription = "历史对话",
-                onClick = onOpenHistory,
-            )
-            Box {
-                AgentIconAction(
-                    icon = Icons.Outlined.AddComment,
-                    contentDescription = "对话菜单",
-                    onClick = { conversationMenuExpanded = true },
-                )
-                DropdownMenu(expanded = conversationMenuExpanded, onDismissRequest = { conversationMenuExpanded = false }) {
+                GlassDropdownMenu(expanded = conversationMenuExpanded, onDismissRequest = { conversationMenuExpanded = false }) {
                     DropdownMenuItem(text = { Text("新建对话") }, onClick = {
-                        conversationMenuExpanded = false
-                        onNewConversation()
+                        conversationMenuExpanded = false; onNewConversation()
                     })
                     DropdownMenuItem(text = { Text("继承对话") }, onClick = {
-                        conversationMenuExpanded = false
-                        onInheritConversation()
+                        conversationMenuExpanded = false; onInheritConversation()
+                    })
+                    DropdownMenuItem(text = { Text("图片创作") }, onClick = {
+                        conversationMenuExpanded = false; onOpenImageStudio()
                     })
                 }
             }
         }
-
-        Text(
-            text = state.workspacePath.takeIf { it.isNotBlank() }?.let { "工作区：$it" } ?: "选择工作区",
-            modifier = Modifier.fillMaxWidth()
-                .clickable(enabled = state.currentConversationId != null && !state.workspaceChanging,
-                    onClickLabel = "更改当前对话的工作区", onClick = onOpenWorkspacePicker)
-                .padding(vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        AgentUsageSummary(
+            workspace = state.workspacePath,
+            canChangeWorkspace = !state.workspaceChanging && state.currentConversationId != null,
+            occupancy = occupancy, cacheRate = overallCacheRate,
+            onWorkspaceClick = onOpenWorkspacePicker,
+            onClick = { contextVisible = false; usageVisible = true },
         )
+    }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+    if (usageVisible) {
+        GlassDialog(
+            onDismissRequest = { usageVisible = false },
         ) {
-            AgentPermissionControl(permissions, onPermissionsChanged)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(AgentHeader.PillHeight)
-                    .clickable { usageMenuExpanded = true }
-                    .padding(horizontal = 9.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    LinearProgressIndicator(
-                        progress = { ratio },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = when {
-                            ratio <= 0f -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                            ratio >= compactRatio -> MaterialTheme.colorScheme.error
-                            ratio >= 0.5f -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.primary
-                        },
-                        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
-                        gapSize = 0.dp,
-                        drawStopIndicator = {},
-                    )
-                    Text(
-                        text = if (usedTokens > 0) {
-                            String.format(Locale.US, "%.0f%%", ratio * 100)
-                        } else {
-                            "--"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = if (ratio >= compactRatio) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(12.dp),
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                    )
-                    Text(
-                        text = speedLabel(tokensPerSecond),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = if (tokensPerSecond == null) {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                        maxLines = 1,
-                    )
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("缓存与用量", Modifier.padding(start = 4.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+                UsageMenuContent(
+                    usage = latestRequestUsage, overall = overallUsage, overallRate = overallCacheRate,
+                    occupancy = occupancy, tokensPerSecond = tokensPerSecond,
+                )
+            }
+        }
+    }
+
+    if (contextVisible) {
+        GlassDialog(
+            onDismissRequest = ::closeContext,
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                val dismissSettings = LocalGlassDismiss.current
+                Text("对话设置", Modifier.padding(start = 4.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+                AgentMenuItem(
+                    title = "工作区", subtitle = state.workspacePath.ifBlank { "选择目录" },
+                    enabled = !state.workspaceChanging && state.currentConversationId != null,
+                    onClick = { dismissSettings(); onOpenWorkspacePicker() },
+                )
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("执行权限", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    AgentPermissionControl(permissions, onPermissionsChanged)
                 }
+                AgentMenuDivider()
+                ModelMenuContent(
+                    state = state, activeProfile = activeProfile,
+                    onProfileSelected = onProfileSelected,
+                    onModelSelected = { dismissSettings(); onModelSelected(it) },
+                    onReasoningEffortSelected = { dismissSettings(); onReasoningEffortSelected(it) },
+                    onRefreshModels = onRefreshModels,
+                    onPromptSelected = { dismissSettings(); onPromptSelected(it) },
+                    onManagePrompts = { dismissSettings(); onManagePrompts() },
+                )
+            }
+        }
+    }
+}
+
+private fun cacheRateLabel(rate: Float?): String =
+    rate?.let { "${(it.coerceIn(0f, 1f) * 100).roundToInt()}%" } ?: "—"
+
+@Composable
+private fun AgentUsageSummary(
+    workspace: String,
+    canChangeWorkspace: Boolean,
+    occupancy: ContextOccupancy,
+    cacheRate: Float?,
+    onWorkspaceClick: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val numberStyle = labelStyle.copy(fontFeatureSettings = "tnum")
+    val folder: @Composable (Modifier) -> Unit = { modifier ->
+        Row(
+            modifier.clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = canChangeWorkspace, role = Role.Button,
+                    onClickLabel = "切换当前对话的工作区", onClick = onWorkspaceClick)
+                .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+            Text(workspaceDisplayName(workspace).ifBlank { "选择工作区" },
+                style = labelStyle, color = colors.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    val metrics: @Composable (Modifier) -> Unit = { modifier ->
+        Row(
+            modifier.clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button, onClickLabel = "查看缓存和用量详情", onClick = onClick)
+                .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("缓存命中", style = labelStyle, color = colors.onSurfaceVariant)
+                Text(cacheRateLabel(cacheRate), style = numberStyle, color = colors.onSurface)
+            }
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End)) {
+                ContextRing(occupancy, diameter = 16.dp, lineWidth = 2.dp)
+                Text("上下文", style = labelStyle, color = colors.onSurfaceVariant)
+                Text(occupancy.percent?.let { "$it%" } ?: "—", style = numberStyle,
+                    color = if (occupancy.nearLimit) colors.error else colors.onSurface)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Reserve both 100% readouts so streaming updates never move the workspace.
+        val metricsWidth = 44.dp + 168.dp * LocalDensity.current.fontScale
+        if (maxWidth >= metricsWidth + 104.dp) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                folder(Modifier.weight(1f))
+                metrics(Modifier.width(metricsWidth))
+            }
+        } else {
+            Column {
+                folder(Modifier.fillMaxWidth())
+                metrics(Modifier.fillMaxWidth())
             }
         }
     }
 }
 
 @Composable
-private fun ModelControl(
-    modelLabel: String,
-    effortLabel: String,
-    profileName: String?,
-    agent: dev.pocketagent.data.PromptPreset?,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(40.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AgentAvatar(agent?.avatarPath.orEmpty(), Modifier.size(28.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "${agent?.name ?: "CodeMate"} · $modelLabel",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    listOfNotNull(
-                        profileName?.takeIf { it.isNotBlank() },
-                        "思考 $effortLabel",
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icons.Filled.ArrowDropDown.let { arrow ->
-                androidx.compose.material3.Icon(
-                    arrow,
-                    contentDescription = "切换 Agent、模型与思考等级",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+private fun ContextRing(occupancy: ContextOccupancy, diameter: Dp, lineWidth: Dp) {
+    val colors = MaterialTheme.colorScheme
+    val track = colors.outlineVariant
+    val fill = if (occupancy.nearLimit) colors.error else colors.primary
+    val progress by animateFloatAsState(occupancy.fraction ?: 0f, tween(220), label = "context-usage")
+    Canvas(Modifier.size(diameter)) {
+        val strokeWidth = lineWidth.toPx()
+        val radius = (size.minDimension - strokeWidth) / 2f
+        if (radius <= 0f) return@Canvas
+        val stroke = Stroke(strokeWidth, cap = StrokeCap.Round)
+        drawCircle(track, radius, style = stroke)
+        if (occupancy.fraction == null || progress <= 0f) return@Canvas
+        if (progress >= 1f) {
+            drawCircle(fill, radius, style = stroke)
+        } else {
+            drawArc(fill, -90f, 360f * progress, false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = Size(2 * radius, 2 * radius), style = stroke)
         }
     }
 }
 
-/** "42.1 t/s" style readout; keeps a fixed width so the bar does not jump around. */
 private fun speedLabel(tokensPerSecond: Float?): String =
     if (tokensPerSecond == null || tokensPerSecond <= 0f) {
         "-- t/s"
     } else {
         String.format(Locale.US, "%.1f t/s", tokensPerSecond)
     }
-
-private fun overallRateLabel(rate: Float?): String =
-    if (rate == null) "缓存 --" else "缓存 ${(rate * 100).roundToInt()}%"
-
-@Composable
-private fun cacheRateColor(rate: Float): Color = when {
-    rate >= 0.5f -> MaterialTheme.colorScheme.primary
-    rate >= 0.2f -> MaterialTheme.colorScheme.tertiary
-    else -> MaterialTheme.colorScheme.error
-}
-
-@Composable
-private fun AgentDropdown(
-    expanded: Boolean,
-    onDismiss: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss,
-        modifier = Modifier.widthIn(max = 300.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 3.dp,
-        shadowElevation = 10.dp,
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-        ),
-    ) {
-        Column(
-            modifier = Modifier
-                .heightIn(max = 420.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = 4.dp),
-        ) { content() }
-    }
-}
 
 @Composable
 private fun ModelMenuContent(
@@ -498,27 +412,35 @@ private fun UsageMenuContent(
     usage: TokenUsage?,
     overall: TokenUsage?,
     overallRate: Float?,
-    usedTokens: Int,
-    contextLimit: Int,
+    occupancy: ContextOccupancy,
     tokensPerSecond: Float?,
 ) {
-    val safeLimit = contextLimit.coerceAtLeast(1)
-    val ratio = (usedTokens.toFloat() / safeLimit).coerceIn(0f, 1f)
-    val compactAt = contextCompactionThreshold(contextLimit)
-    val compactRatio = compactAt.toFloat() / safeLimit
-    val overallPercent = overallRate?.let { "${(it * 100).roundToInt()}%" } ?: "--"
-
-    AgentMenuSection(text = "缓存命中率（整体）")
-    Text(
-        overallPercent,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 1.dp),
-        style = MaterialTheme.typography.headlineSmall.copy(
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
-        ),
-        color = overallRate?.let { cacheRateColor(it) }
-            ?: MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    val colors = MaterialTheme.colorScheme
+    val overallPercent = cacheRateLabel(overallRate)
+    Row(
+        Modifier.fillMaxWidth().liquidGlass(18.dp, 0.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ContextRing(occupancy, diameter = 40.dp, lineWidth = 4.dp)
+        Column(Modifier.weight(1f)) {
+            Text("上下文窗口", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+            Text(
+                occupancy.usedTokens?.let { "${formatTokenCount(it)} / ${formatTokenCount(occupancy.limit)} Token" }
+                    ?: "暂无用量 · 上限 ${formatTokenCount(occupancy.limit)} Token",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+            )
+        }
+        Text(
+            occupancy.percent?.let { "$it%" } ?: "—",
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            color = if (occupancy.nearLimit) colors.error else colors.onSurface,
+        )
+    }
+    AgentMenuRow(label = "剩余空间", value = occupancy.remaining?.let { formatTokenCount(it) } ?: "—")
+    AgentMenuRow(label = "自动压缩线", value = formatTokenCount(occupancy.compactAt))
+    AgentMenuDivider()
+    AgentMenuSection(text = "缓存命中率（整体）", trailing = overallPercent)
     AgentMenuRow(
         label = "命中 / 已统计输入",
         value = if (overall != null && overallRate != null) {
@@ -533,7 +455,6 @@ private fun UsageMenuContent(
             value = formatTokenCount(overall.promptTokens - overall.cacheMeasuredPromptTokens))
     }
     AgentMenuRow(label = "累计请求", value = overall?.requests?.toString() ?: "--")
-    AgentMenuRow(label = "输出 Token", value = formatTokenCount(overall?.completionTokens ?: 0))
     AgentMenuRow(
         label = "最近一次请求",
         value = when {
@@ -553,20 +474,5 @@ private fun UsageMenuContent(
     AgentMenuRow(
         label = "输出 Token",
         value = formatTokenCount(overall?.completionTokens ?: 0),
-    )
-    AgentMenuDivider()
-    AgentMenuSection(text = "上下文窗口", trailing = "${(ratio * 100).roundToInt()}%")
-    AgentMenuRow(
-        label = "本请求输入",
-        value = "${formatTokenCount(usedTokens)} / ${formatTokenCount(contextLimit)}",
-        accent = if (ratio >= compactRatio) MaterialTheme.colorScheme.error else null,
-    )
-    AgentMenuRow(
-        label = "剩余空间",
-        value = formatTokenCount((contextLimit - usedTokens).coerceAtLeast(0)),
-    )
-    AgentMenuRow(
-        label = "自动压缩线",
-        value = formatTokenCount(compactAt),
     )
 }
