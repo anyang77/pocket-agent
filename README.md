@@ -92,7 +92,7 @@ Android 上的移动 AI 编码工作区原型。目标不是复刻桌面 IDE，�
 
 设置 > Agent 扩展提供技能、MCP 服务与子代理管理。
 
-- 技能：内置 Android 构建、Termux 环境选择和代码复核流程；支持在应用内创建 Markdown 技能，也自动发现工作区 `.agents/skills/<名称>/SKILL.md` 与 `.codemate/skills/<名称>/SKILL.md`。模型按需读取技能正文，启停可单独设置。
+- 技能：内置 Android 构建、Termux 环境选择、代码复核和 USB/OTG 有线 ADB 故障排查流程；支持在应用内创建 Markdown 技能，也自动发现工作区 `.agents/skills/<名称>/SKILL.md` 与 `.codemate/skills/<名称>/SKILL.md`。模型按需读取技能正文，启停可单独设置。
 - MCP：支持 Streamable HTTP 与本机 stdio，可手动添加或导入 `mcpServers` JSON 配置。请求头与环境变量使用 Android Keystore 加密保存。测试连接会进行 initialize、工具发现并显示工具清单；任务中工具调用沿用 Agent 权限与审计。
 - 子代理：使用当前模型、独立上下文并行读取工作区，默认最多 3 个，可调整或关闭。主 Agent 统一修改文件并收集分析结果。对话可查看每个子任务的进度、结果和 tokens，并单独停止；停止主任务会同时停止子任务。
 - 应用显示名称为 CodeMate；沿用原有应用 ID，覆盖安装保留配置、工具链与历史。

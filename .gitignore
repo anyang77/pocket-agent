@@ -19,3 +19,8 @@ signing.properties
 # Local artwork and device-verification captures (may contain private content).
 generated-images/
 verification/
+
+# Local APK extraction and comparison outputs
+/work/apk-base/
+/work/apk-old/
+/work/basecmp/
