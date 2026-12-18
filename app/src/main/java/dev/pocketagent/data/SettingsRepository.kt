@@ -235,7 +235,6 @@ class SettingsRepository(
     }
 
     companion object {
-        const val MAX_CUSTOM_PROMPT_LENGTH = 16_000
         const val MIN_CONTEXT_WINDOW = 128_000
         const val MAX_CONTEXT_WINDOW = 1_000_000
     }

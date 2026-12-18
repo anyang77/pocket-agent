@@ -98,8 +98,12 @@ class PromptPresetsTest {
         assertThrows(IllegalArgumentException::class.java) { empty.save("a", " ", "x") }
         assertThrows(IllegalArgumentException::class.java) { empty.save("a", "x".repeat(61), "x") }
         assertThrows(IllegalArgumentException::class.java) { empty.save("a", "A", " \n") }
-        assertThrows(IllegalArgumentException::class.java) { empty.save("a", "A", "x".repeat(16001)) }
-        assertEquals(16000, empty.save("a", "x".repeat(60), "x".repeat(16000)).items.single().content.length)
+        val content = "字".repeat(63_999) + "尾"
+        val selected = empty.save("a", "x".repeat(60), content).select("a")
+        val restored = PromptPresets.decode(selected.encode())
+        assertEquals(content, restored.active?.content)
+        assertTrue(agentSystemPrompt(AgentPermissions(), restored.effectivePrompt).endsWith(content))
+        assertThrows(IllegalArgumentException::class.java) { restored.save("a", "A", content + "超") }
     }
 
     @Test fun stableDraftIdMakesRepeatedCreateIdempotent() {

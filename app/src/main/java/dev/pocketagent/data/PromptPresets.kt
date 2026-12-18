@@ -46,7 +46,7 @@ data class PromptPresets(
 
     companion object {
         const val MAX_NAME_LENGTH = 60
-        const val MAX_CONTENT_LENGTH = 16_000
+        const val MAX_CONTENT_LENGTH = 64_000
 
         fun loadSafely(raw: String?, legacyPrompt: String = ""): PromptPresets = try {
             decode(raw, legacyPrompt)
