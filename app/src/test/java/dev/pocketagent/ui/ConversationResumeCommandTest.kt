@@ -20,8 +20,16 @@ class ConversationResumeCommandTest {
         }
     }
 
+    @Test fun handoffAndLegacyForkBothCreateACleanContinuation() {
+        listOf("/handoff $id", "/HANDOFF\u3000$id", "/fork $id", "/FORK\t深度 ID：${id.uppercase()}").forEach {
+            assertEquals(it, ConversationResumeCommand.Handoff(id), parseConversationResumeCommand(it))
+        }
+        assertNull(parseConversationResumeCommand("/forked $id"))
+        assertNull(parseConversationResumeCommand("/handoffed $id"))
+    }
+
     @Test fun invalidExplicitCommandsAreNotModelPrompts() {
-        listOf("/resume", "/resume 123", "/resume $id 请继续", "深度 ID：").forEach {
+        listOf("/resume", "/resume 123", "/resume $id 请继续", "/fork", "/fork 123", "深度 ID：").forEach {
             assertEquals(it, ConversationResumeCommand.Invalid, parseConversationResumeCommand(it))
         }
     }

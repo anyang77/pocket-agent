@@ -21,13 +21,3 @@ data class ConversationModelSelection(
         return settings.copy(model = model, reasoningEffort = reasoningEffort)
     }
 }
-
-/** Copy a completed snapshot into a target session; keep the target identity and model. */
-fun StoredConversation.forkInto(target: StoredConversation, nextMessageId: () -> Long): StoredConversation =
-    target.copy(title = "接续 · ${title.removePrefix("接续 · ")}".take(50),
-        messages = messages.map { message -> message.copy(id = nextMessageId(),
-            activities = message.activities.map { activity ->
-                if (activity.success == null) activity.copy(success = false, result = activity.result ?: "源会话执行未完成") else activity
-            }) },
-        agentMessages = agentMessages,
-        inheritedFromDeepId = deepId)

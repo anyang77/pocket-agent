@@ -1,8 +1,5 @@
 package dev.pocketagent.data
 
-import dev.pocketagent.agent.AgentMessage
-import dev.pocketagent.agent.AgentToolCall
-import dev.pocketagent.agent.ToolActivity
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.StringReader
@@ -63,39 +60,5 @@ class ConversationIdentityTest {
         assertEquals("secret-a", resolved.apiKey)
         assertEquals("/work", resolved.workspacePath)
         assertNull(modelA.resolve(profiles.take(1), "/work"))
-    }
-
-    @Test fun forkCopiesFullContextAndRetainsTargetIdentityAndModel() {
-        val history = listOf(
-            AgentMessage("user", "previous task"),
-            AgentMessage("assistant", null, toolCalls = listOf(AgentToolCall("tool-1", "run_command", "{}"))),
-            AgentMessage("tool", "result", name = "run_command", toolCallId = "tool-1"),
-            AgentMessage("assistant", "previous result"),
-        )
-        val source = conversation(1).copy(agentMessages = history, workspacePath = "/source")
-        val target = conversation(2).copy(modelSelection = modelB, workspacePath = "/target")
-        var nextId = 100L
-        val fork = source.forkInto(target) { nextId++ }
-        assertEquals(target.id, fork.id)
-        assertEquals(target.deepId, fork.deepId)
-        assertEquals(target.createdAt, fork.createdAt)
-        assertEquals(modelB, fork.modelSelection)
-        assertEquals("/target", fork.workspacePath)
-        assertEquals(source.deepId, fork.inheritedFromDeepId)
-        assertEquals(history, fork.agentMessages)
-        assertEquals(source.messages.single().content, fork.messages.single().content)
-        assertEquals(100L, fork.messages.single().id)
-        assertEquals(30L, source.messages.single().id)
-        assertNull(source.inheritedFromDeepId)
-    }
-
-    @Test fun forkDoesNotRestoreSpinnersForInterruptedTools() {
-        val source = conversation(1).copy(messages = listOf(StoredMessage(4, "ASSISTANT", "", 1,
-            activities = listOf(ToolActivity("run_command", "echo test"),
-                ToolActivity("read_file", "a.kt", true, "done")))))
-        val fork = source.forkInto(conversation(2)) { 101 }
-        assertEquals(false, fork.messages.single().activities.first().success)
-        assertEquals(true, fork.messages.single().activities.last().success)
-        assertNull(source.messages.single().activities.first().success)
     }
 }

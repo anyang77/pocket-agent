@@ -1,8 +1,5 @@
 package dev.pocketagent.agent
 
-import dev.pocketagent.data.StoredConversation
-import dev.pocketagent.data.StoredMessage
-import dev.pocketagent.data.forkInto
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -11,7 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TurnAdmissionTest {
-    @Test fun cancellingDuringPrepareStillForksTheLatestUserAndImages() = runTest {
+    @Test fun cancellingDuringPrepareStillPersistsTheLatestUserAndImages() = runTest {
         val history = mutableListOf(AgentMessage("user", "old task"), AgentMessage("assistant", "old result"))
         var persisted = emptyList<AgentMessage>()
         val preparing = CompletableDeferred<Unit>()
@@ -27,12 +24,6 @@ class TurnAdmissionTest {
         job.join()
         assertEquals(latest, persisted.last())
         assertEquals(history, persisted)
-        val source = StoredConversation(1, "source", 1, 1,
-            listOf(StoredMessage(4, "USER", "new task", 1)), persisted)
-        val target = StoredConversation(2, "target", 2, 2, emptyList())
-        val fork = source.forkInto(target) { 10 }
-        assertEquals("new task", fork.messages.last().content)
-        assertEquals(latest, fork.agentMessages.last())
     }
 
     @Test fun failedPrepareDoesNotLoseOrDuplicateAcceptedMessage() = runTest {

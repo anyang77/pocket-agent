@@ -63,7 +63,10 @@ import dev.pocketagent.data.WorkspaceRepository
 import dev.pocketagent.data.StoredConversation
 import dev.pocketagent.data.ConversationModelSelection
 import dev.pocketagent.data.newConversationDeepId
-import dev.pocketagent.data.forkInto
+import dev.pocketagent.data.conversationRecency
+import dev.pocketagent.data.handoffAsNewConversation
+import dev.pocketagent.data.conversationHandoffMessage
+import dev.pocketagent.data.readInheritedConversation
 import dev.pocketagent.data.StoredMessage
 import dev.pocketagent.runtime.CommandRunner
 import dev.pocketagent.runtime.AgentForegroundService
@@ -175,6 +178,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val system = SystemAccessRepository(appContext, runner, useRoot = { autoUseRoot })
         val git = GitRepository(appContext, workspace, commandRunner, internalRuntime.home)
         val client = AiClient()
+        var autoSendHandoff = false
         var gitDiffJob: Job? = null
         var gitDetailJob: Job? = null
         val fileMutations = java.util.concurrent.atomic.AtomicInteger()
@@ -900,7 +904,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ChatRole.USER -> AgentMessage("user", runCatching {
                     attachmentStore.modelText(message.content, message.attachments)
                 }.getOrDefault(message.content), imagePaths = message.attachments.filter { it.isImage }.map { it.path })
-                ChatRole.ASSISTANT -> AgentMessage("assistant", message.content)
+                ChatRole.ASSISTANT -> if (message.content == NEW_CONVERSATION_GREETING &&
+                    message.attachments.isEmpty() && message.activities.isEmpty() && message.error == null) null
+                    else AgentMessage("assistant", message.content)
                 else -> null
             }
         }
@@ -952,8 +958,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             title = title,
             // Background output and switching sessions must not reorder history.
             // Recency follows the latest user submission, not persistence time.
-            updatedAt = chat.lastOrNull { it.role == ChatRole.USER }?.timestamp
-                ?: conversation.createdAt,
+            updatedAt = conversationRecency(conversation.createdAt, chat.lastOrNull { it.role == ChatRole.USER }?.timestamp),
             messages = chat.map { it.toStoredMessage() },
             agentMessages = history ?: runtimes[id]?.engine?.snapshotHistory() ?: conversation.agentMessages,
             modelSelection = session.conversationModel ?: conversation.modelSelection,
@@ -996,8 +1001,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun conversationSummaries(): List<ConversationSummary> =
         conversationCache.values
             .sortedWith(compareByDescending<StoredConversation> { conversation ->
-                conversation.messages.lastOrNull { it.role == ChatRole.USER.name }?.timestamp
-                    ?: conversation.createdAt
+                conversationRecency(conversation.createdAt,
+                    conversation.messages.lastOrNull { it.role == ChatRole.USER.name }?.timestamp)
             }.thenByDescending { it.id })
             .map { conversation ->
                 val preview = conversation.messages
@@ -1118,6 +1123,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val id = current.currentConversationId ?: return
         val runtime = runtimeFor(id)
         if (current.workspaceReady) {
+            dispatchHandoffReference()
             if (state.value.currentConversationId == id) refreshExtensions()
             refreshFiles()
             if (current.tab == AppTab.GIT) refreshGit()
@@ -1138,6 +1144,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _state.update { it.copy(workspaceChanging = false) }
             }
+            dispatchHandoffReference()
             refreshFiles()
             if (_state.value.tab == AppTab.GIT) refreshGit()
             if (state.value.currentConversationId == id && _state.value.workspaceReady) refreshExtensions()
@@ -3000,42 +3007,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun resumeConversation(deepId: String, confirmed: Boolean = false) {
-        val targetId = _state.value.currentConversationId ?: return
-        if (runtimes[targetId]?.fileMutations?.get()?.let { it != 0 } == true ||
-            _state.value.let { it.agentRunning || it.workspaceChanging || it.editorBusy || it.editorDirty ||
-                it.scriptRunning || it.gitLoading || it.terminalRunning }) {
-            _state.update { it.copy(notice = "请先保存编辑内容并等待此对话的任务结束") }; return
+    fun handoffConversation(deepId: String) = openConversationReference(ConversationResumeCommand.Handoff(deepId))
+
+    private fun openConversationReference(reference: ConversationResumeCommand.Reference, fromComposer: Boolean = false) {
+        val source = conversationCache.values.firstOrNull { it.deepId.equals(reference.deepId, ignoreCase = true) }
+        if (source == null) {
+            _state.update { it.copy(notice = "本地找不到该会话 ID；ID 不会自动下载其他设备的历史") }
+            return
         }
-        val source = conversationCache.values.firstOrNull { it.deepId.equals(deepId, ignoreCase = true) }
-        if (source == null || source.id == targetId) {
-            _state.update { it.copy(notice = if (source == null) "本地找不到该会话 ID；ID 不会自动下载其他设备的历史" else "不能继承当前对话自身") }; return
+        fun clearSubmittedCommand() {
+            if (fromComposer && parseConversationResumeCommand(_state.value.agentInputDraft) == reference) {
+                _state.update { it.copy(agentInputDraft = "") }
+                saveComposer()
+            }
         }
-        if (runtimes[source.id]?.job != null) {
-            _state.update { it.copy(notice = "源对话正在运行，请结束后再继承") }; return
+        if (reference is ConversationResumeCommand.Resume) {
+            clearSubmittedCommand()
+            selectConversation(source.id)
+            return
         }
-        val current = _state.value
-        val draftReference = parseConversationResumeCommand(current.agentInputDraft)
-        val hasUnsentDraft = current.agentInputDraft.isNotBlank() &&
-            draftReference != ConversationResumeCommand.Resume(deepId)
-        if (!confirmed && (current.chat.any { it.role == ChatRole.USER } || current.queuedPrompts.isNotEmpty() || hasUnsentDraft)) {
-            _state.update { it.copy(pendingResumeDeepId = source.deepId) }; return
-        }
-        flushComposer()
         persistCurrentConversation()
-        composerSaveJobs.remove(targetId)?.cancel()
-        val target = conversationCache[targetId] ?: return
-        val fork = source.forkInto(target) { nextId.getAndIncrement() }
-        runtimes.remove(targetId)?.close()
-        _state.remove(targetId)
-        composerStore.delete(targetId)
-        conversationCache[targetId] = fork
-        loadConversation(fork)
-        _state.update { it.copy(agentInputDraft = "", pendingResumeDeepId = null,
-            notice = "已继承源对话上下文；源对话未改变，继续使用本对话模型") }
+        val latestSource = conversationCache[source.id] ?: source
+        val target = latestSource.handoffAsNewConversation(
+            id = nextConversationId.getAndIncrement(),
+            createdAt = System.currentTimeMillis(),
+            welcomeMessageId = nextId.getAndIncrement(),
+        )
+        try {
+            composerStore.save(target.id, StoredComposer(text = conversationHandoffMessage(latestSource.deepId)),
+                composerStore.reserveRevision(target.id))
+            clearSubmittedCommand()
+            flushComposer()
+        } catch (error: java.io.IOException) {
+            Log.e("ConversationStore", "Failed to save handoff reference", error)
+            _state.update { it.copy(notice = "无法保存对话草稿，未新建对话") }
+            return
+        }
+        runtimeFor(target.id).autoSendHandoff = true
+        loadConversation(target)
         _state.publish { it.copy(conversations = conversationSummaries()) }
         saveConversationCache()
-        auditLog.append("conversation", "继承会话", "source=${source.deepId} target=${target.deepId}")
+        auditLog.append("conversation", "继承对话", "source=${latestSource.deepId} target=${target.deepId}")
+    }
+
+    private fun dispatchHandoffReference() {
+        val current = _state.value
+        val id = current.currentConversationId ?: return
+        val runtime = runtimes[id] ?: return
+        if (!runtime.autoSendHandoff || !current.workspaceReady || current.workspaceChanging) return
+        runtime.autoSendHandoff = false
+        val sourceId = conversationCache[id]?.inheritedFromDeepId ?: return
+        val text = conversationHandoffMessage(sourceId)
+        // Do not send over an intervening edit or attachment. The original ID remains
+        // in the draft if the workspace or model prevents the normal send.
+        if (current.agentInputDraft != text || current.agentAttachments.isNotEmpty() || current.agentAttachmentsLoading) return
+        startChat(text, emptyList(), taskMode = AgentTaskMode.EXECUTE)
     }
 
     fun sendChat(text: String) {
@@ -3043,25 +3069,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(notice = "附件正在准备，请稍候") }; return
         }
         val command = text.trim().lowercase()
-        if (command == "/resume-cancel") {
-            _state.update { it.copy(pendingResumeDeepId = null) }; return
-        }
-        if (command.startsWith("/resume-confirm ")) {
-            val id = command.substringAfter(' ').trim()
-            if (_state.value.pendingResumeDeepId.equals(id, ignoreCase = true)) resumeConversation(id, confirmed = true)
-            return
-        }
         when (val resume = parseConversationResumeCommand(text)) {
-            is ConversationResumeCommand.Resume -> {
+            is ConversationResumeCommand.Reference -> {
                 if (_state.value.agentAttachments.isNotEmpty()) {
-                    _state.update { it.copy(notice = "请先移除待发送的附件，再继承历史对话") }
-                } else {
-                    resumeConversation(resume.deepId)
-                }
+                    _state.update { it.copy(notice = "请先移除待发送附件，再使用对话命令") }
+                } else openConversationReference(resume, fromComposer = true)
                 return
             }
             ConversationResumeCommand.Invalid -> {
-                _state.update { it.copy(notice = "请发送完整的深度 ID，或从加号菜单选择「继承对话」") }
+                _state.update { it.copy(notice = "请输入完整的深度 ID；/resume 打开原对话，/handoff 仅引用旧 ID 新建") }
                 return
             }
             null -> Unit
@@ -3132,8 +3148,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val runtime = runtimeFor(conversationId)
         val taskWorkspacePath = runtime.workspace.root.canonicalPath
         val sessionEngine = runtime.engine
+        val inheritedId = conversationCache[conversationId]?.inheritedFromDeepId
+        val handoffKickoff = inheritedId != null && prompt == conversationHandoffMessage(inheritedId) && attachments.isEmpty()
         val taskGoal = _state.value.agentGoal?.takeIf { goal ->
-            goal.phase == GoalPhase.ACTIVE && taskMode == AgentTaskMode.EXECUTE &&
+            !handoffKickoff && goal.phase == GoalPhase.ACTIVE && taskMode == AgentTaskMode.EXECUTE &&
                 runtimes.values.none { it.goalId == goal.id && it.job != null }
         }
         runtime.goalId = taskGoal?.id
@@ -3202,8 +3220,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     choose = ::requestUserChoice,
                     taskMode = taskMode,
                     persistentGoal = taskGoal?.objective,
+                    inheritedConversationId = inheritedId,
+                    readInheritedHistory = { requested, before ->
+                        readInheritedConversation(inheritedId, requested, before) { id ->
+                            conversationCache.values.firstOrNull { it.deepId.equals(id, ignoreCase = true) }
+                        }
+                    },
                     takeSteering = {
-                        val queued = if (taskMode == AgentTaskMode.EXECUTE)
+                        val queued = if (!handoffKickoff && taskMode == AgentTaskMode.EXECUTE)
                             _state.value.queuedPrompts.filter { it.steering && it.taskMode == taskMode } else emptyList()
                         if (queued.isEmpty()) emptyList() else {
                             val admitted = mutableListOf<Pair<QueuedPrompt, AgentMessage>>()

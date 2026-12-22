@@ -331,6 +331,7 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                     viewModel::savePromptPreset, viewModel::selectPromptPreset, viewModel::deletePromptPreset,
                 ),
                 onSelectConversation = viewModel::selectConversation,
+                onInheritConversation = viewModel::handoffConversation,
                 onOpenWorkspacePicker = viewModel::openWorkspacePicker,
                 onDeleteConversation = viewModel::deleteConversation,
                 onApprovePending = viewModel::approvePending,

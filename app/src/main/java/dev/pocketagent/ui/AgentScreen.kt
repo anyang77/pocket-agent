@@ -138,6 +138,7 @@ internal fun AgentScreen(
     onRefreshModels: () -> Unit,
     promptActions: PromptPresetActions,
     onSelectConversation: (Long) -> Unit,
+    onInheritConversation: (String) -> Unit,
     onOpenWorkspacePicker: () -> Unit,
     onDeleteConversation: (Long) -> Unit,
     onApprovePending: () -> Unit,
@@ -225,14 +226,6 @@ internal fun AgentScreen(
         )
     }
 
-    state.pendingResumeDeepId?.let { deepId ->
-        GlassAlertDialog(onDismissRequest = { onSend("/resume-cancel") },
-            title = { Text("继承并替换当前对话？") },
-            text = { Text("当前消息、待执行队列和草稿将被清除并载入源会话的上下文。源会话不受影响，本对话继续使用当前模型。") },
-            confirmButton = { TextButton(onClick = { onSend("/resume-confirm $deepId") }) { Text("确认替换并继承") } },
-            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
-    }
-
     state.pendingApproval?.let { pending ->
         GlassAlertDialog(
             onDismissRequest = onDenyPending,
@@ -273,15 +266,14 @@ internal fun AgentScreen(
         GlassDialog(onDismissRequest = { closeHistory() }) {
             val dismissHistory = LocalGlassDismiss.current
             ConversationHistory(
-                conversations = if (inheriting) state.conversations.filter {
-                    it.id != state.currentConversationId && it.deepId.isNotBlank()
-                } else state.conversations,
+                conversations = if (inheriting) state.conversations.filter { it.deepId.isNotBlank() }
+                else state.conversations,
                 currentId = state.currentConversationId,
                 runningIds = state.runningConversationIds,
                 inheriting = inheriting,
                 onSelect = { conversation ->
                     dismissHistory()
-                    if (inheriting) onSend("/resume ${conversation.deepId}")
+                    if (inheriting) onInheritConversation(conversation.deepId)
                     else onSelectConversation(conversation.id)
                 },
                 onDelete = { deleteHistoryId = it },
@@ -492,14 +484,14 @@ private fun ConversationHistory(
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(if (inheriting) "继承对话" else "历史对话", style = MaterialTheme.typography.titleMedium)
         Text(
-            if (inheriting) "选择要继承的对话，只复制上下文，不切换工作区。" else "点按切换 · 长按复制深度 ID",
+            if (inheriting) "新对话自动发送旧对话 ID，不复制旧上下文。Agent 只按需读取少量历史。" else "点按切换 · 长按复制深度 ID",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         if (conversations.isEmpty()) {
             Text(
-                if (inheriting) "没有可继承的对话" else "还没有历史对话",
+                if (inheriting) "没有可接续的对话" else "还没有历史对话",
                 modifier = Modifier.padding(vertical = 24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -510,7 +502,6 @@ private fun ConversationHistory(
             ) {
                 items(conversations, key = { it.id }) { conversation ->
                     val current = conversation.id == currentId
-                    val enabled = !inheriting || (currentId != null && currentId !in runningIds && conversation.id !in runningIds)
                     val copyDeepId: (() -> Unit)? = if (inheriting || conversation.deepId.isBlank()) null else {
                         {
                             context.getSystemService(ClipboardManager::class.java)
@@ -524,7 +515,6 @@ private fun ConversationHistory(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .combinedClickable(
-                                enabled = enabled,
                                 onClickLabel = if (inheriting) "继承对话" else "切换对话",
                                 onClick = { onSelect(conversation) },
                                 onLongClickLabel = if (copyDeepId != null) "复制深度 ID" else null,

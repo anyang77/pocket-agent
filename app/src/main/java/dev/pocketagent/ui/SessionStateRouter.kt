@@ -103,7 +103,7 @@ internal fun AppUiState.withConversation(session: AppUiState): AppUiState {
     val restoredWorkspace = session.workspacePath.ifBlank { defaultWorkspacePath }
     return copy(
         currentConversationId = session.currentConversationId, chat = session.chat,
-        conversationModel = session.conversationModel, pendingResumeDeepId = session.pendingResumeDeepId,
+        conversationModel = session.conversationModel,
         workspacePath = restoredWorkspace, workspaceReady = session.workspaceReady,
         workspaceChanging = session.workspaceChanging, workspaceError = session.workspaceError,
         settings = session.conversationModel?.let { selection ->
