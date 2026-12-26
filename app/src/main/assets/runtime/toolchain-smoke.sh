@@ -96,10 +96,3 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
         server.shutdown()
 PYTHON
 printf 'PASS %s\n' "$step"
-
-step='ADB / Fastboot'
-adb version > adb.txt
-fastboot --version > fastboot.txt
-rg -q '^Android Debug Bridge version' adb.txt
-rg -q '^fastboot version' fastboot.txt
-printf 'PASS %s\n' "$step"

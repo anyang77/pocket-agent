@@ -15,7 +15,7 @@ class SkillRepository(private val context: Context, private val workspaceRoot: (
     }
     private val prefs = context.getSharedPreferences("codemate_skills", Context.MODE_PRIVATE)
     @Synchronized fun list(rootDirectory: File = workspaceRoot()): List<SkillInfo> = buildList {
-        listOf("android-build", "termux-environment", "code-review", "android-usb-adb").forEach { id ->
+        listOf("android-build", "termux-environment", "code-review").forEach { id ->
             val path = "skills/$id/SKILL.md"
             val text = context.assets.open(path).bufferedReader().use { it.readText() }
             add(parseSkill("builtin:$id", "内置", text, true))

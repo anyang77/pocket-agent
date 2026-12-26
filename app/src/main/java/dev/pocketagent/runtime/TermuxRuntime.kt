@@ -44,7 +44,6 @@ class TermuxRuntime(context: Context) {
     private val execPreload = File(prefix, "lib/libtermux-exec-linker-ld-preload.so")
     private val marker = File(root, ".installed")
     private val toolchainsMarker = File(root, ".toolchains-apt-v1")
-    private val platformTools = BundledPlatformTools(appContext, root)
     private val wget = BundledWget(appContext, root)
     private val relocatedExec = File(appContext.applicationInfo.nativeLibraryDir, "libpocket_exec_compat.so")
 
@@ -519,11 +518,9 @@ class TermuxRuntime(context: Context) {
         runCatching { wget.prepare(prefix)?.let { install(File(wrappers, "wget"), it) } }.onFailure {
             Log.e(TAG, "Unable to prepare bundled wget", it)
         }
-        val bundled = runCatching { platformTools.prepare() }.onFailure {
-            Log.e(TAG, "Unable to prepare bundled ADB / Fastboot", it)
-        }.getOrNull()
-        for (tool in BundledPlatformTools.NAMES) {
-            val body = if (bundled != null) bundled.wrapper(tool) else """
+        // Replace legacy launchers on upgrade, but retain tools installed by the user.
+        for (tool in listOf("adb", "fastboot")) {
+            val body = """
                 usr="${'$'}TERMUX__ROOTFS/pkg-compat/data/data/com.termux/files/usr"
                 if [[ ! -x "${'$'}usr/bin/$tool" ]]; then
                     if [[ -x "${'$'}PREFIX/bin/$tool" ]]; then exec "${'$'}PREFIX/bin/$tool" "${'$'}@"; fi

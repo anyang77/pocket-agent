@@ -90,8 +90,6 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            // These are complete Android command executables, not JNI libraries.
-            keepDebugSymbols += "**/libpocket_platform_*.so"
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
