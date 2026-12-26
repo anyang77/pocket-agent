@@ -1,6 +1,7 @@
-# Copy to ~/.gradle/pocket-agent/signing.properties or to signing.properties at the repository root.
-# Use an absolute keystore path. ANDROID_SIGNING_* environment variables take precedence.
-storeFile=/storage/emulated/0/MMM/keystore/ay.jks
+# Copy to ~/.gradle/pocket-agent/signing.properties or signing.properties in the repository root.
+# Use your own keystore. ANDROID_SIGNING_* environment variables take precedence.
+# Do not commit the filled file or the keystore.
+storeFile=/absolute/path/to/your-release.jks
 storePassword=
 keyAlias=
 keyPassword=

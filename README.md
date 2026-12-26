@@ -91,11 +91,11 @@ Android 上的移动 AI 编码工作区原型。目标不是复刻桌面 IDE，�
 
 ## Agent 扩展
 
-设置 > Agent 扩展提供技能、MCP 服务与子代理管理。
+设置 → Agent 扩展提供技能、MCP 服务与子代理管理。可以 [从文件导入技能和提示词](docs/imports.md)，也可以浏览在线目录。
 
-- 技能：内置 Android 构建、Termux 环境选择、代码复核和 USB/OTG 有线 ADB 故障排查流程；支持在应用内创建 Markdown 技能，也自动发现工作区 `.agents/skills/<名称>/SKILL.md` 与 `.codemate/skills/<名称>/SKILL.md`。模型按需读取技能正文，启停可单独设置。
+- 技能：内置 Android 构建、Termux 环境选择、代码复核和 USB/OTG 有线 ADB 故障排查流程；支持导入 `SKILL.md` 或单个技能 ZIP，也自动发现工作区 `.agents/skills/<名称>/SKILL.md` 与 `.codemate/skills/<名称>/SKILL.md`。模型按需读取技能正文，启停可单独设置。
 - MCP：支持 Streamable HTTP 与本机 stdio，可手动添加或导入 `mcpServers` JSON 配置。请求头与环境变量使用 Android Keystore 加密保存。测试连接会进行 initialize、工具发现并显示工具清单；任务中工具调用沿用 Agent 权限与审计。
-- 子代理：使用当前模型、独立上下文并行读取工作区，默认最多 3 个，可调整或关闭。主 Agent 统一修改文件并收集分析结果。对话可查看每个子任务的进度、结果和 tokens，并单独停止；停止主任务会同时停止子任务。
+- 子代理：默认跟随主对话，也可在「设置 → Agent 扩展 → 子代理」为新子任务选择独立模型分组、该分组启用的模型和思考程度。子代理使用独立上下文并行只读检查工作区，默认最多 3 个，可调整或关闭。使用不同分组时，委派描述和必要上下文会发送给该分组的服务。主 Agent 统一修改文件并收集分析结果。对话可查看每个子任务的进度、结果和 tokens，并单独停止；停止主任务会同时停止子任务。
 - 应用显示名称为 CodeMate；沿用原有应用 ID，覆盖安装保留配置、工具链与历史。
 
 MCP 配置示例：
@@ -127,18 +127,21 @@ MCP 配置示例：
 
 可从 Agent 顶部菜单直接切换 Agent；点「管理 Agent…」或进入设置 → Agent 偏好 → 自定义 Agent，可新建、编辑和删除多个 Agent，分别设置名字、本机图片头像和角色提示词。头像导入私有目录并缩小，不依赖图片选择器的临时授权。聊天消息保存当时的名字和头像，后续切换、修改或删除 Agent 不改写旧消息。选择「默认」则不追加自定义内容，也不删除已有预设。新建或编辑非当前预设后需在列表点选启用；修改当前预设或切换选择后，从下一次 Agent 任务生效（包括已有会话），不改变进行中的任务。
 
-已有单条自定义内容会迁移为「我的提示词」并保持启用。预设及选择全局保存，切换模型、工作区或会话不会清除。名称最多 60 字符，每条内容最多 16,000 字符。返回编辑页时若有未保存的更改会提示确认；删除当前预设会恢复默认。
+已有单条自定义内容会迁移为「我的提示词」并保持启用。预设及选择全局保存，切换模型、工作区或会话不会清除。名称最多 60 字符，每条内容最多 64,000 字符。编辑器支持导入 UTF-8 `.txt` 或 `.md` 文件到草稿，确认后再保存。返回编辑页时若有未保存的更改会提示确认；删除当前预设会恢复默认。
 
 自定义内容追加在内置通用提示词之后，不替换基础规则与工具权限；工作区 `AGENTS.md` 仍作为项目级补充加载。名字和提示词会随 Agent 请求发送到当前 API 服务，头像不会发送，请勿填写密码或密钥。独立生图模式不使用此提示词。
 
-## 构建
+## 构建与测试
 
-需要 JDK 17、Android SDK Platform 35、Build Tools 35.0.0：
+需要 JDK 17、Android SDK Platform 35、Build Tools 35.0.0。内置工具链和终端原生库面向 Android arm64；应用最低 Android 8.0（API 26）。建议先构建 Debug，不需要维护者的 OAuth 配置或发行签名：
 
 ```bash
-export ANDROID_HOME="$HOME/android-sdk"
-./gradlew :app:assembleDebug
+bash ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
+
+手机上的 Termux 工具链可改用 `bash scripts/build-termux.sh :app:testDebugUnitTest :app:assembleDebug`，需要本机的 JDK、SDK 和可运行的 `aapt2`。首次使用时按应用引导配置存储权限、初始化运行时并添加自己的 API 服务。Root 只用于可选的系统级操作，不是普通工作区开发或导入的前提。
+
+自行构建签名版时，将 `signing.properties.example` 复制到 `~/.gradle/pocket-agent/signing.properties`，填写你自己的签名后运行 `bash ./gradlew :app:assembleRelease`。不要提交密钥库、签名配置或 API Key。不同签名的 APK 无法覆盖安装。
 
 私有 GitHub 仓库通过 App 内浏览器登录授权。登录后直接列出账号可访问的仓库，
 选择仓库即可克隆；克隆、拉取和推送自动复用当前账号。
@@ -148,7 +151,7 @@ GitHub CLI 可直接使用登录态，API 脚本可使用命令环境中的 `GIT
 
 ### GitHub OAuth Device Flow
 
-发布构建需要创建一个 GitHub OAuth App，并在 OAuth App 设置中启用 Device Flow。
+如果自行发行 APK 并希望预置 GitHub 登录，需要创建自己的 GitHub OAuth App，并启用 Device Flow。没有预置 Client ID 也可以构建和使用其他功能。
 Client ID 是公开配置，Client Secret 不进入 APK。构建时传入：
 
 ```bash
@@ -206,8 +209,7 @@ Agent 或设置页顶栏的「生图模式」可进入独立图片工作区，�
 
 ## 许可证
 
-内置用户态来自 `termux-packages` bootstrap，并按上游各组件的许可证分发。
-当前产品方向按 GPL 兼容方式开发。
+本项目自有代码采用 **GPL-3.0-only**，见 [LICENSE](LICENSE)。第三方源码、运行时和外部技能保留各自的条款，不因为位于此仓库或能在应用内导入就被重新授权。组件来源与待核对的再分发事项见 [第三方组件说明](docs/third-party.md)。
 
 ### 在线扩展仓库
 
