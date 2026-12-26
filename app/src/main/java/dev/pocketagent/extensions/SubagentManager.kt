@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Children inspect independently; mutation and permission dialogs belong to the coordinating agent. */
 class SubagentManager(private val scope: CoroutineScope, private val settings: () -> ExtensionSettings,
+    private val selectModel: (AiSettings, ExtensionSettings) -> AiSettings = { parent, _ -> parent },
     private val runChild: suspend (AiClient, String, AiSettings, (AgentEvent) -> Unit) -> Unit,
 ) {
     private val _tasks = MutableStateFlow<List<SubagentTask>>(emptyList())
@@ -20,9 +21,11 @@ class SubagentManager(private val scope: CoroutineScope, private val settings: (
     private val collected = ConcurrentHashMap.newKeySet<String>()
 
     fun start(title: String, task: String, model: AiSettings, context: String): String {
-        require(settings().subagentsEnabled) { "子代理已在设置中关闭" }
+        val configuration = settings()
+        require(configuration.subagentsEnabled) { "子代理已在设置中关闭" }
         require(title.isNotBlank() && task.isNotBlank() && task.length <= 24_000) { "请给子代理具体的任务和预期结果" }
-        require(_tasks.value.count { it.running } < settings().maxSubagents) { "并行子代理已满，请等待现有任务或先收集结果" }
+        require(_tasks.value.count { it.running } < configuration.maxSubagents) { "并行子代理已满，请等待现有任务或先收集结果" }
+        val childModel = selectModel(model, configuration)
         val id = UUID.randomUUID().toString().take(8)
         val client = AiClient()
         clients[id] = client
@@ -44,7 +47,7 @@ class SubagentManager(private val scope: CoroutineScope, private val settings: (
                     Delegated task:
                     $task
                 """.trimIndent()
-                runChild(client, prompt, model) { event ->
+                runChild(client, prompt, childModel) { event ->
                     when (event) {
                         is AgentEvent.AssistantDelta -> {
                             output.append(event.text)

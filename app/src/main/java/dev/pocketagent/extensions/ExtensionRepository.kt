@@ -9,9 +9,15 @@ import java.util.UUID
 class ExtensionRepository(context: Context) {
     private val prefs = context.getSharedPreferences("codemate_extensions", Context.MODE_PRIVATE)
     private val secrets = SecretStore(context)
-    @Synchronized fun settings() = ExtensionSettings(prefs.getBoolean("subagents", true), prefs.getInt("parallelism", 3).coerceIn(1, 3))
+    @Synchronized fun settings() = ExtensionSettings(
+        prefs.getBoolean("subagents", true), prefs.getInt("parallelism", 3).coerceIn(1, 3),
+        prefs.getString("subagent_profile", null), prefs.getString("subagent_model", null),
+        prefs.getString("subagent_reasoning", null),
+    )
     @Synchronized fun saveSettings(value: ExtensionSettings) {
-        prefs.edit().putBoolean("subagents", value.subagentsEnabled).putInt("parallelism", value.maxSubagents.coerceIn(1, 3)).apply()
+        prefs.edit().putBoolean("subagents", value.subagentsEnabled).putInt("parallelism", value.maxSubagents.coerceIn(1, 3))
+            .putString("subagent_profile", value.subagentProfileId).putString("subagent_model", value.subagentModel)
+            .putString("subagent_reasoning", value.subagentReasoningEffort).apply()
     }
     @Synchronized fun servers(): List<McpServerConfig> = runCatching {
         val array = JSONArray(prefs.getString("servers", "[]"))

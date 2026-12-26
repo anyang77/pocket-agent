@@ -1,6 +1,11 @@
 package dev.pocketagent.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,8 +32,8 @@ class ExtensionActions(
     val refresh: () -> Unit,
     val saveSettings: (ExtensionSettings) -> Unit,
     val setSkillEnabled: (String, Boolean) -> Unit,
-    val saveSkill: (String?, String, String, String) -> Unit,
     val removeSkill: (String) -> Unit,
+    val importSkill: suspend (Uri) -> String,
     val saveServer: (McpServerConfig) -> Unit,
     val removeServer: (String) -> Unit,
     val importServers: (String) -> Unit,
@@ -49,9 +54,29 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
     var editServer by remember { mutableStateOf<McpServerConfig?>(null) }
     var newServer by rememberSaveable { mutableStateOf(false) }
     var importConfig by rememberSaveable { mutableStateOf(false) }
-    var editSkill by remember { mutableStateOf<SkillInfo?>(null) }
-    var newSkill by rememberSaveable { mutableStateOf(false) }
+    var deleteSkill by remember { mutableStateOf<SkillInfo?>(null) }
     var viewSkill by remember { mutableStateOf<SkillInfo?>(null) }
+    var importingSkill by remember { mutableStateOf(false) }
+    var skillImportNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    var skillImportFailed by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val skillPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            importingSkill = true
+            skillImportNotice = null
+            scope.launch {
+                try {
+                    val name = actions.importSkill(uri)
+                    skillImportFailed = false
+                    skillImportNotice = "已导入 $name，默认停用。检查内容后可在下方启用。"
+                } catch (error: CancellationException) { throw error }
+                catch (error: Exception) {
+                    skillImportFailed = true
+                    skillImportNotice = "导入失败：${error.localizedMessage ?: "无法读取技能文件"}"
+                } finally { importingSkill = false }
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Agent 扩展", style = MaterialTheme.typography.titleSmall)
         WorkspaceGroup {
@@ -71,7 +96,6 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (title == "技能") {
                         IconButton(onClick = actions.refresh) { Icon(Icons.Outlined.Refresh, "刷新技能") }
-                        IconButton(onClick = { newSkill = true }) { Icon(Icons.Outlined.Add, "创建技能") }
                     }
                     if (title == "MCP 服务") {
                         TextButton(onClick = { importConfig = true }, enabled = !state.agentRunning) { Text("导入 JSON") }
@@ -96,11 +120,19 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
                         LiquidSegments(listOf("1", "2", "3"), state.extensionSettings.maxSubagents - 1) { index ->
                             actions.saveSettings(state.extensionSettings.copy(maxSubagents = index + 1))
                         }
-                        Text("子代理使用当前模型，独立读取工作区；主 Agent 汇总结果并修改文件。每个子任务会消耗模型额度，可在对话中查看进度和停止。",
-                            Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SubagentModelSettings(state, actions.saveSettings)
                     }
                     "技能" -> {
-                        Text("内置流程和自定义 SKILL.md。工作区技能从 .agents/skills 或 .codemate/skills 读取。",
+                        TextButton(onClick = { skillPicker.launch(arrayOf("*/*")) },
+                            enabled = !importingSkill && !state.agentRunning, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Outlined.FileOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                            Text(if (importingSkill) "正在导入…" else "从文件导入技能")
+                        }
+                        skillImportNotice?.let { notice ->
+                            Text(notice, style = MaterialTheme.typography.bodySmall, color = if (skillImportFailed)
+                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        }
+                        Text("支持 SKILL.md 或单个技能的 ZIP 包。工作区技能从 .agents/skills 或 .codemate/skills 读取。",
                             Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LazyColumn(Modifier.heightIn(max = 480.dp)) {
                             items(state.skills, key = { it.id }) { skill ->
@@ -112,7 +144,9 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
                                         Text(if (skill.builtIn) "内置" else if (skill.source.isNotBlank()) "${skill.source} · ${skill.revision.take(7)}" else skill.path, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     if (!skill.builtIn && "/files/skills/" in skill.path) {
-                                        IconButton(onClick = { editSkill = skill }) { Icon(if (skill.source.isNotBlank()) Icons.Outlined.Settings else Icons.Outlined.Edit, "编辑 ${skill.name}", Modifier.size(18.dp)) }
+                                        IconButton(onClick = { deleteSkill = skill }, enabled = !state.agentRunning) {
+                                            Icon(Icons.Outlined.Delete, "删除 ${skill.name}", Modifier.size(18.dp))
+                                        }
                                     }
                                     Switch(skill.enabled, { actions.setSkillEnabled(skill.id, it) })
                                 }
@@ -179,9 +213,12 @@ internal fun ExtensionsSettings(state: AppUiState, actions: ExtensionActions) {
             SelectionContainer { Text(skill.content, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall) }
         }, confirmButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("关闭") } })
     }
-    if (newSkill || editSkill != null) SkillEditor(editSkill, { newSkill = false; editSkill = null },
-        { id, name, description, content -> actions.saveSkill(id, name, description, content); newSkill = false; editSkill = null },
-        { actions.removeSkill(it); editSkill = null })
+    deleteSkill?.let { skill ->
+        GlassAlertDialog(onDismissRequest = { deleteSkill = null }, title = { Text("删除技能？") },
+            text = { Text("${skill.name} 及其附带文件将从应用内删除，不影响原始导入文件。") },
+            confirmButton = { TextButton(onClick = { actions.removeSkill(skill.id); deleteSkill = null }) { Text("删除") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
+    }
 }
 
 @Composable
@@ -241,35 +278,6 @@ private fun McpServerEditor(config: McpServerConfig?, onDismiss: () -> Unit, onS
                 } catch (failure: Exception) { error = failure.message ?: "配置格式无效" }
             }, modifier = Modifier.fillMaxWidth()) { Text("保存") }
             if (config != null) TextButton(onClick = { deleteConfirm = true }, Modifier.fillMaxWidth()) { Text("删除服务", color = MaterialTheme.colorScheme.error) }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SkillEditor(skill: SkillInfo?, onDismiss: () -> Unit, onSave: (String?, String, String, String) -> Unit, onDelete: (String) -> Unit) {
-    var name by remember { mutableStateOf(skill?.name.orEmpty()) }
-    var description by remember { mutableStateOf(skill?.description.orEmpty()) }
-    var content by remember { mutableStateOf(skill?.content.orEmpty()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var deleteConfirm by remember { mutableStateOf(false) }
-    if (deleteConfirm) GlassAlertDialog(onDismissRequest = { deleteConfirm = false }, title = { Text("删除技能？") }, text = { Text(name) },
-        confirmButton = { TextButton(onClick = { skill?.let { onDelete(it.id) }; onDismiss() }) { Text("删除") } },
-        dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } })
-    GlassDialog(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (skill == null) "创建技能" else if (skill.source.isNotBlank()) "管理仓库技能" else "编辑技能", style = MaterialTheme.typography.titleMedium)
-            GlassField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名称") }, placeholder = { Text("my-workflow") }, singleLine = true, readOnly = skill?.source?.isNotBlank() == true)
-            GlassField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text("适用场景") }, maxLines = 3, readOnly = skill?.source?.isNotBlank() == true)
-            GlassField(content, { content = it }, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp), label = { Text("技能内容 · Markdown") }, maxLines = 12, readOnly = skill?.source?.isNotBlank() == true)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            if (skill?.source.isNullOrBlank()) Button(onClick = {
-                if (!Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}").matches(name)) error = "名称使用 1–64 位字母、数字、短横线或下划线"
-                else if (description.isBlank() || content.isBlank()) error = "请填写适用场景和技能内容"
-                else onSave(skill?.id, name, description, content)
-            }, Modifier.fillMaxWidth()) { Text("保存") }
-            if (skill != null) TextButton(onClick = { deleteConfirm = true }, Modifier.fillMaxWidth()) { Text("删除技能", color = MaterialTheme.colorScheme.error) }
         }
     }
 }

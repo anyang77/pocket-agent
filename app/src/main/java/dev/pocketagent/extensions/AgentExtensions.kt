@@ -62,7 +62,7 @@ class AgentExtensions(
         if (turnSkills.any { !it.builtIn }) add(ToolDefinition("read_skill_resource", "Read a script or reference within an enabled skill. Relative paths are listed by load_skill. Reading does not execute scripts.",
             toolSchema("id" to textProperty("Enabled skill id"), "path" to textProperty("Relative file path within the skill directory"), required = listOf("id", "path"))))
         if (repository.settings().subagentsEnabled) {
-            add(ToolDefinition("spawn_subagent", "Start an independent read-only workspace analysis using the current model. Returns immediately with its task id.", toolSchema(
+            add(ToolDefinition("spawn_subagent", "Start an independent read-only workspace analysis using the user's configured subagent model, or the current model by default. Returns immediately with its task id.", toolSchema(
                 "title" to textProperty("Short visible task title"), "task" to textProperty("Concrete delegated task, scope, file paths and expected findings"), required = listOf("title", "task"))))
             add(ToolDefinition("wait_subagents", "Wait for selected subagents and return completed results or current progress. An empty ids array selects all.", toolSchema(
                 "ids" to JSONObject().put("type", "array").put("items", textProperty("Subagent id")),

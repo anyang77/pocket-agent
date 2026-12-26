@@ -67,6 +67,7 @@ import dev.pocketagent.data.conversationRecency
 import dev.pocketagent.data.handoffAsNewConversation
 import dev.pocketagent.data.conversationHandoffMessage
 import dev.pocketagent.data.readInheritedConversation
+import dev.pocketagent.data.readImportDocument
 import dev.pocketagent.data.StoredMessage
 import dev.pocketagent.runtime.CommandRunner
 import dev.pocketagent.runtime.AgentForegroundService
@@ -159,7 +160,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var catalogServerJob: kotlinx.coroutines.Job? = null
     private var catalogDocumentJob: kotlinx.coroutines.Job? = null
 
-    private val subagentManager = SubagentManager(viewModelScope, extensionRepository::settings) { client, prompt, settings, onEvent ->
+    private val subagentManager = SubagentManager(viewModelScope, extensionRepository::settings, ::subagentModelSettings) { client, prompt, settings, onEvent ->
         // Each child owns its command runner and model client; cancelling it cannot cancel the parent.
         AgentEngine(workspace, CommandRunner(), systemAccess, permissions = { permissionSettingsRepository.load() },
             aiClient = client, auditLog = auditLog, readOnlySubagent = true,
@@ -185,7 +186,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val gitDiffRevision = AtomicLong()
         val gitDetailRevision = AtomicLong()
 
-        val children = SubagentManager(viewModelScope, extensionRepository::settings) { childClient, prompt, settings, onEvent ->
+        val children = SubagentManager(viewModelScope, extensionRepository::settings, ::subagentModelSettings) { childClient, prompt, settings, onEvent ->
             val childRunner = CommandRunner(rootDetector, TermuxRuntime(getApplication()))
             AgentEngine(workspace, childRunner, system, permissions = { permissionSettingsRepository.load() },
                 aiClient = childClient, auditLog = auditLog, readOnlySubagent = true,
@@ -420,6 +421,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun subagentModelSettings(parent: AiSettings, selection: ExtensionSettings): AiSettings =
+        resolveSubagentSettings(parent, selection, _state.value.modelProfiles)
+
     fun saveExtensionSettings(settings: ExtensionSettings) {
         if (anyAgentRunning()) {
             _state.update { it.copy(notice = "请在所有任务结束后修改扩展设置") }
@@ -436,15 +440,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshExtensions()
     }
 
-    fun saveSkill(id: String?, name: String, description: String, content: String) {
-        if (anyAgentRunning()) { _state.update { it.copy(notice = "请在所有任务结束后修改技能") }; return }
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { skillRepository.save(name, description, content, id) }
-                refreshExtensions()
-                _state.update { it.copy(notice = "技能已保存") }
-            } catch (error: Exception) { _state.update { it.copy(notice = error.message ?: "保存失败") } }
+    suspend fun importSkill(uri: Uri): String {
+        check(!anyAgentRunning()) { "请在所有任务结束后导入技能" }
+        val name = withContext(Dispatchers.IO) {
+            getApplication<Application>().contentResolver.readImportDocument(uri, skillRepository::importFile)
         }
+        refreshExtensions()
+        return name
     }
 
     fun removeSkill(id: String) {

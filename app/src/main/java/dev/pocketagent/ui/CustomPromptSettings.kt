@@ -31,7 +31,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.pocketagent.data.PromptPreset
 import dev.pocketagent.data.PromptPresets
+import dev.pocketagent.data.readImportDocument
+import dev.pocketagent.data.readPromptFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class PromptPresetActions(
     val save: suspend (String?, String, String, String) -> Boolean,
@@ -202,6 +207,25 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
             }
         }
     }
+    var confirmImport by rememberSaveable { mutableStateOf(false) }
+    val promptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        context.contentResolver.readImportDocument(uri, ::readPromptFile)
+                    }
+                    draft = imported.content
+                    if (name.isBlank()) name = imported.suggestedName
+                    failure = null
+                } catch (error: CancellationException) { throw error }
+                catch (error: Exception) { failure = "导入失败：${error.localizedMessage ?: "无法读取提示词文件"}" }
+                finally { busy = false }
+            }
+        }
+    }
+    val choosePrompt = { promptPicker.launch(arrayOf("*/*")) }
     val tooLong = draft.length > PromptPresets.MAX_CONTENT_LENGTH
     val badName = name.trim().length > PromptPresets.MAX_NAME_LENGTH
     val changed = avatarPath != preset?.avatarPath.orEmpty() || name != preset?.name.orEmpty() || draft != preset?.content.orEmpty()
@@ -257,11 +281,18 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
                 GlassField(name, { name = it; failure = null }, Modifier.fillMaxWidth(), enabled = !busy,
                     label = { Text("Agent 名字") }, placeholder = { Text("例如：Kotlin 导师") }, singleLine = true,
                     isError = badName, supportingText = { if (badName) Text("名称最多 ${PromptPresets.MAX_NAME_LENGTH} 字符") })
-                GlassField(draft, { draft = it; failure = null }, Modifier.fillMaxWidth(), enabled = !busy,
-                    label = { Text("角色提示词") },
-                    placeholder = { Text("例如：你是一位耐心的 Kotlin 导师。默认用中文，先给结论，再解释关键代码。") },
-                    minLines = 8, maxLines = 16, isError = tooLong,
-                    supportingText = { Text("${draft.length} / ${PromptPresets.MAX_CONTENT_LENGTH} 字符${if (tooLong) " · 已超出限制" else ""}") })
+                TextButton(onClick = { if (draft.isBlank()) choosePrompt() else confirmImport = true }, enabled = !busy) {
+                    Text("从文件导入提示词（.txt / .md）")
+                }
+                if (draft.isBlank()) Text("请选择一个提示词文件后保存。", style = MaterialTheme.typography.bodySmall)
+                else {
+                    Text("提示词预览 · ${draft.length} / ${PromptPresets.MAX_CONTENT_LENGTH} 字符",
+                        style = MaterialTheme.typography.labelMedium)
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(draft, Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 failure?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 Text(if (active) "此 Agent 正在使用，保存后下次任务生效。" else "保存后回到列表，点选 Agent 即可使用。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -273,6 +304,12 @@ private fun PromptPresetEditor(preset: PromptPreset?, newId: String, persisted: 
                 }
             }
         }
+        if (confirmImport) GlassAlertDialog(
+            onDismissRequest = { confirmImport = false }, title = { Text("用文件替换提示词草稿？") },
+            text = { Text("导入只替换编辑器内的草稿，不会自动保存。") },
+            confirmButton = { TextButton(onClick = { confirmImport = false; choosePrompt() }) { Text("选取文件") } },
+            dismissButton = { TextButton(onClick = LocalGlassDismiss.current) { Text("取消") } },
+        )
         if (confirmDiscard) GlassAlertDialog(
             onDismissRequest = { confirmDiscard = false }, title = { Text("放弃未保存的更改？") },
             text = { Text("返回后将保留上次保存的内容。") },

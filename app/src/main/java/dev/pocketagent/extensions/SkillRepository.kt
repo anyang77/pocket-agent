@@ -1,7 +1,6 @@
 package dev.pocketagent.extensions
 
 import android.content.Context
-import android.util.AtomicFile
 import java.io.File
 import java.security.MessageDigest
 
@@ -28,7 +27,7 @@ class SkillRepository(private val context: Context, private val workspaceRoot: (
                 val file = File(folder, "SKILL.md")
                 if (file.isFile && file.length() <= 128_000 && file.canonicalPath.startsWith(root.canonicalPath + "/")) {
                     runCatching {
-                        val id = "file:" + MessageDigest.getInstance("SHA-256").digest(file.canonicalPath.toByteArray()).take(10).joinToString("") { "%02x".format(it) }
+                        val id = skillFileId(file)
                         val source = runCatching { org.json.JSONObject(File(folder, ".codemate-source.json").readText()) }.getOrNull()
                         add(parseSkill(id, file.path, file.readText(), false).copy(source = source?.optString("repo").orEmpty(), revision = source?.optString("revision").orEmpty()))
                     }
@@ -37,25 +36,27 @@ class SkillRepository(private val context: Context, private val workspaceRoot: (
         }
     }.map { it.copy(enabled = !prefs.getStringSet("disabled", emptySet()).orEmpty().contains(it.id)) }
 
-    fun setEnabled(id: String, enabled: Boolean) {
+    @Synchronized fun setEnabled(id: String, enabled: Boolean) {
         val disabled = prefs.getStringSet("disabled", emptySet()).orEmpty().toMutableSet()
         if (enabled) disabled.remove(id) else disabled.add(id)
         prefs.edit().putStringSet("disabled", disabled).apply()
     }
-    @Synchronized fun save(name: String, description: String, instructions: String, existingId: String? = null) {
-        require(Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}").matches(name)) { "技能名称使用 1–64 位字母、数字、短横线或下划线" }
-        require(description.isNotBlank() && instructions.isNotBlank()) { "请填写用途和技能内容" }
-        require(description.length <= 500 && instructions.length <= 64_000) { "技能内容过长" }
-        val existing = existingId?.let { id -> list().firstOrNull { it.id == id } }
-        require(existing == null || (!existing.builtIn && File(existing.path).canonicalPath.startsWith(directory.canonicalPath + "/"))) { "工作区技能请在文件编辑器中修改" }
-        val target = existing?.let { File(it.path) } ?: File(File(directory, name).apply { mkdirs() }, "SKILL.md")
-        require(existing != null || !target.exists()) { "同名技能已存在" }
-        val data = "---\nname: $name\ndescription: ${description.replace('\n', ' ').replace('\r', ' ')}\n---\n\n$instructions\n"
-        val atomic = AtomicFile(target)
-        val output = atomic.startWrite()
-        try { output.write(data.toByteArray()); atomic.finishWrite(output) }
-        catch (error: Exception) { atomic.failWrite(output); throw error }
+    @Synchronized fun importFile(displayName: String, input: java.io.InputStream): String {
+        val stage = File(directory, ".install-${java.util.UUID.randomUUID()}")
+        require(stage.mkdir()) { "无法创建技能导入目录" }
+        try {
+            val skill = stageSkillFile(displayName, input, stage)
+            val target = File(directory, skill.name)
+            require(!target.exists()) { "同名技能已存在；请先备份并删除旧技能，导入不会覆盖" }
+            require(directory.listFiles().orEmpty().count { !it.name.startsWith(".") } < 100) { "应用内技能数量已达上限" }
+            setEnabled(skillFileId(File(target, "SKILL.md")), false)
+            require(stage.renameTo(target)) { "技能保存失败" }
+            return skill.name
+        } finally {
+            stage.deleteRecursively()
+        }
     }
+
     @Synchronized fun onlineVersions(): Map<String, String> = directory.listFiles().orEmpty().mapNotNull { folder ->
         runCatching {
             val source = org.json.JSONObject(File(folder, ".codemate-source.json").readText())
@@ -93,13 +94,16 @@ class SkillRepository(private val context: Context, private val workspaceRoot: (
         val file = File(item.path).canonicalFile
         require(!item.builtIn && file.path.startsWith(directory.canonicalPath + "/")) { "仅可删除在应用内创建的技能" }
         val folder = file.parentFile!!
-        if (File(folder, ".codemate-source.json").isFile) require(folder.deleteRecursively()) { "删除失败" }
-        else { require(file.delete()) { "删除失败" }; folder.delete() }
+        require(folder.deleteRecursively()) { "删除失败" }
+        setEnabled(id, true)
     }
 }
 
+private fun skillFileId(file: File): String = "file:" + MessageDigest.getInstance("SHA-256")
+    .digest(file.canonicalPath.toByteArray()).take(10).joinToString("") { "%02x".format(it) }
+
 internal fun parseSkill(id: String, path: String, text: String, builtIn: Boolean = false): SkillInfo {
-    val normalized = text.replace("\r\n", "\n")
+    val normalized = text.removePrefix("\uFEFF").replace("\r\n", "\n")
     val front = if (normalized.startsWith("---\n")) normalized.substringAfter("---\n").substringBefore("\n---") else ""
     fun field(name: String) = front.lines().firstOrNull { it.startsWith("$name:") }?.substringAfter(':')?.trim()?.trim('"', '\'').orEmpty()
     val body = if (front.isNotEmpty()) normalized.substringAfter("\n---", "").trim() else normalized.trim()

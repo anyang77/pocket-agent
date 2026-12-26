@@ -20,7 +20,14 @@ data class McpServerConfig(
 data class McpServerState(val id: String, val status: String = "未连接", val toolCount: Int = 0,
     val tools: List<String> = emptyList(), val error: String? = null, val connecting: Boolean = false)
 
-data class ExtensionSettings(val subagentsEnabled: Boolean = true, val maxSubagents: Int = 3)
+data class ExtensionSettings(
+    val subagentsEnabled: Boolean = true,
+    val maxSubagents: Int = 3,
+    val subagentProfileId: String? = null,
+    val subagentModel: String? = null,
+    /** Null keeps the parent effort (or the selected profile's default). `auto` is an explicit override. */
+    val subagentReasoningEffort: String? = null,
+)
 
 data class SubagentTask(
     val id: String, val title: String, val task: String, val status: String = "等待中",
