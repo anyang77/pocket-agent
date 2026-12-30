@@ -6,7 +6,7 @@ Android 上的移动 AI 编码工作区原型。目标不是复刻桌面 IDE，�
 读取项目 -> 修改文件 -> 运行构建/测试 -> 读取错误 -> 继续修复
 ```
 
-当前版本：**0.2.5**（`versionCode = 7`）。
+当前版本：**0.2.6**（`versionCode = 8`）。
 
 发行时同步递增 `app/build.gradle.kts` 中的 `versionName` 和 `versionCode`；设置页、欢迎页和 MCP 客户端版本统一读取 `BuildConfig.VERSION_NAME`。
 
@@ -152,12 +152,14 @@ GitHub CLI 可直接使用登录态，API 脚本可使用命令环境中的 `GIT
 
 ### GitHub OAuth Device Flow
 
-如果自行发行 APK 并希望预置 GitHub 登录，需要创建自己的 GitHub OAuth App，并启用 Device Flow。没有预置 Client ID 也可以构建和使用其他功能。
-Client ID 是公开配置，Client Secret 不进入 APK。构建时传入：
+项目已在 `gradle.properties` 中预置公开的 GitHub OAuth Client ID，构建出的 APK 可直接点击“使用 GitHub 登录”，普通用户无需填写 Client ID。
+如需使用自己的 OAuth App，可覆盖该配置，并在 GitHub OAuth App 中启用 Device Flow：
 
 ```bash
 POCKET_GITHUB_CLIENT_ID=你的ClientID ./gradlew :app:assembleDebug
 ```
+
+Client ID 是公开配置，Client Secret 不进入 APK。
 
 用户点击 Git 页的“使用 GitHub 登录”后，App 会打开系统浏览器，显示一次性验证码，
 授权成功后使用 Android Keystore 保存 Token。

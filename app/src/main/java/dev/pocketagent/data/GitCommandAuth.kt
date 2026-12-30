@@ -58,6 +58,7 @@ internal fun gitCommandAuth(
     val config = linkedMapOf(
         "safe.directory" to "*",
         "core.quotePath" to "false",
+        "maintenance.auto" to "false",
     ).toList().toMutableList()
     if (active.isNotEmpty()) {
         // Use an Android-shebang askpass script: Git's inline credential helpers invoke

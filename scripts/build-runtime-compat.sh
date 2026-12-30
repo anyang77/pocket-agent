@@ -42,5 +42,9 @@ PY
 clang --target=aarch64-linux-android26 -std=c11 -O2 -fPIC -shared \
     -Wall -Wextra -Werror -Wl,--no-undefined \
     -o "$work/libpocket_exec_compat.so" "$root/scripts/pocket-exec-compat.c" -ldl
+clang --target=aarch64-linux-android26 -std=c11 -O2 -fPIC -shared \
+    -Wall -Wextra -Werror -Wl,--no-undefined \
+    -o "$work/libpocket_storage_compat.so" "$root/scripts/pocket-storage-compat.c"
 cp "$work/wget-arm64.zip" "$root/app/src/main/assets/runtime/"
 cp "$work/libpocket_exec_compat.so" "$root/app/src/main/jniLibs/arm64-v8a/"
+cp "$work/libpocket_storage_compat.so" "$root/app/src/main/jniLibs/arm64-v8a/"

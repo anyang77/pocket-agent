@@ -796,11 +796,13 @@ class GitRepository(
             "POCKET_SSH_CONFIG" to sshConfig.absolutePath,
             "POCKET_SSH_KNOWN_HOSTS" to sshKnownHosts.absolutePath,
             "GIT_CONFIG_SYSTEM" to "/dev/null",
-            "GIT_CONFIG_COUNT" to "2",
+            "GIT_CONFIG_COUNT" to "3",
             "GIT_CONFIG_KEY_0" to "safe.directory",
             "GIT_CONFIG_VALUE_0" to "*",
             "GIT_CONFIG_KEY_1" to "core.quotePath",
             "GIT_CONFIG_VALUE_1" to "false",
+            "GIT_CONFIG_KEY_2" to "maintenance.auto",
+            "GIT_CONFIG_VALUE_2" to "false",
         ),
         )
     }

@@ -46,6 +46,10 @@ class TermuxRuntime(context: Context) {
     private val toolchainsMarker = File(root, ".toolchains-apt-v1")
     private val wget = BundledWget(appContext, root)
     private val relocatedExec = File(appContext.applicationInfo.nativeLibraryDir, "libpocket_exec_compat.so")
+    private val storageCompat = File(
+        appContext.applicationInfo.nativeLibraryDir,
+        "libpocket_storage_compat.so",
+    )
 
     @Volatile
     private var activeProcess: Process? = null
@@ -346,6 +350,9 @@ class TermuxRuntime(context: Context) {
             val preloads = buildList {
                 // Resolve the upstream executable path before termux-exec launches it.
                 if (relocatedExec.isFile) add(relocatedExec.absolutePath)
+                // Git stats every path component; the hidden FUSE mount root
+                // /storage/emulated would otherwise abort every /sdcard command.
+                if (storageCompat.isFile) add(storageCompat.absolutePath)
                 if (needsSystemLinker && execPreload.isFile) add(execPreload.absolutePath)
             }
             if (preloads.isNotEmpty()) add("LD_PRELOAD=${preloads.joinToString(":")}")
