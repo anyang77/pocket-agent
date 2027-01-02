@@ -476,11 +476,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { error -> _state.update { it.copy(notice = error.message ?: "配置无效") } }
     }
 
+    suspend fun importDshPlugin(uri: Uri): String {
+        check(!anyAgentRunning()) { "请在所有任务结束后导入插件" }
+        val config = withContext(Dispatchers.IO) {
+            getApplication<Application>().contentResolver.readImportDocument(uri, extensionRepository.plugins::install)
+        }
+        refreshExtensions()
+        return config.name
+    }
+
     fun removeMcpServer(id: String) {
         if (anyAgentRunning()) { _state.update { it.copy(notice = "请在当前任务结束后修改 MCP 配置") }; return }
         agentExtensions.disconnect(id)
-        extensionRepository.removeServer(id)
-        refreshExtensions()
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { extensionRepository.removeServer(id) } }
+            catch (error: CancellationException) { throw error }
+            catch (error: Exception) { _state.update { it.copy(notice = error.message ?: "删除失败") } }
+            finally { refreshExtensions() }
+        }
+    }
+
+    suspend fun dshPreview(id: String): String {
+        check(!anyAgentRunning())
+        return agentExtensions.dshPreview(id)
     }
 
     fun testMcpServer(id: String) {

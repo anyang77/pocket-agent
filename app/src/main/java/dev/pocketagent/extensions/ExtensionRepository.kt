@@ -4,11 +4,25 @@ import android.content.Context
 import dev.pocketagent.data.SecretStore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 class ExtensionRepository(context: Context) {
     private val prefs = context.getSharedPreferences("codemate_extensions", Context.MODE_PRIVATE)
     private val secrets = SecretStore(context)
+    internal val plugins = DshPlugins(File(context.filesDir, "dsh-plugins"))
+    private val assets = context.assets
+
+    @Synchronized internal fun bridgeFor(plugin: File): File {
+        for ((asset, name) in listOf("dsh-services.mjs" to "dsh-services.mjs", "dsh-host.mjs" to "dsh-host.mjs", "dsh-bridge.mjs" to "bridge.mjs")) {
+            val temp = File.createTempFile(".bridge-", ".tmp", plugin)
+            try {
+                assets.open(asset).use { input -> temp.outputStream().use { input.copyTo(it) } }
+                check(temp.renameTo(File(plugin, name))) { "无法准备 DSH 桥接程序" }
+            } finally { temp.delete() }
+        }
+        return File(plugin, "bridge.mjs")
+    }
     @Synchronized fun settings() = ExtensionSettings(
         prefs.getBoolean("subagents", true), prefs.getInt("parallelism", 3).coerceIn(1, 3),
         prefs.getString("subagent_profile", null), prefs.getString("subagent_model", null),
@@ -19,7 +33,13 @@ class ExtensionRepository(context: Context) {
             .putString("subagent_profile", value.subagentProfileId).putString("subagent_model", value.subagentModel)
             .putString("subagent_reasoning", value.subagentReasoningEffort).apply()
     }
-    @Synchronized fun servers(): List<McpServerConfig> = runCatching {
+    @Synchronized fun servers(): List<McpServerConfig> = ordinaryServers() + plugins.list().map {
+        val enabled = prefs.getBoolean(it.id, false)
+        val chat = enabled && prefs.getBoolean("${it.id}.chat", false)
+        it.copy(enabled = enabled, dshConversation = chat,
+            dshPauseCustomPrompt = chat && prefs.getBoolean("${it.id}.pausePrompt", false))
+    }
+    private fun ordinaryServers(): List<McpServerConfig> = runCatching {
         val array = JSONArray(prefs.getString("servers", "[]"))
         List(array.length()) { index ->
             val item = array.getJSONObject(index)
@@ -31,19 +51,36 @@ class ExtensionRepository(context: Context) {
         }
     }.getOrDefault(emptyList())
     @Synchronized fun saveServer(config: McpServerConfig) {
+        if (config.isDsh) {
+            require(plugins.list().any { it.copy(enabled = config.enabled, dshConversation = config.dshConversation,
+                dshPauseCustomPrompt = config.dshPauseCustomPrompt) == config }) { "无效插件配置" }
+            val chat = config.enabled && config.dshConversation
+            prefs.edit().putBoolean(config.id, config.enabled)
+                .putBoolean("${config.id}.chat", chat)
+                .putBoolean("${config.id}.pausePrompt", chat && config.dshPauseCustomPrompt).apply()
+            return
+        }
         validateMcpServer(config)
-        val all = servers().filterNot { it.id == config.id } + config
+        val all = ordinaryServers().filterNot { it.id == config.id } + config
         require(all.size <= 16) { "最多配置 16 个 MCP 服务" }
         secrets.putApiKey("mcp_${config.id}", JSONObject().put("headers", JSONObject(config.headers)).put("env", JSONObject(config.env)).toString())
         prefs.edit().putString("servers", JSONArray().apply { all.forEach { put(it.publicJson()) } }.toString()).apply()
     }
     @Synchronized fun removeServer(id: String) {
-        prefs.edit().putString("servers", JSONArray().apply { servers().filterNot { it.id == id }.forEach { put(it.publicJson()) } }.toString()).apply()
+        if (id.startsWith(DSH_PREFIX)) {
+            val dir = plugins.directory(id)
+            val trash = File(dir.parentFile, ".removed-$id")
+            check(dir.renameTo(trash)) { "无法移除插件" }
+            prefs.edit().remove(id).remove("$id.chat").remove("$id.pausePrompt").apply()
+            check(trash.deleteRecursively()) { "已停用插件，清理文件失败" }
+            return
+        }
+        prefs.edit().putString("servers", JSONArray().apply { ordinaryServers().filterNot { it.id == id }.forEach { put(it.publicJson()) } }.toString()).apply()
         secrets.removeApiKey("mcp_$id")
     }
     @Synchronized fun importServers(text: String) {
         val configs = parseMcpConfig(text)
-        val old = servers()
+        val old = ordinaryServers()
         require(old.size + configs.count { c -> old.none { it.name == c.name } } <= 16) { "最多配置 16 个 MCP 服务" }
         configs.forEach { config -> saveServer(config.copy(id = old.firstOrNull { it.name == config.name }?.id ?: config.id)) }
     }

@@ -430,8 +430,8 @@ fun PocketAgentApp(viewModel: AppViewModel) {
                 ),
                 extensionActions = ExtensionActions(
                     viewModel::refreshExtensions, viewModel::saveExtensionSettings, viewModel::setSkillEnabled,
-                    viewModel::removeSkill, viewModel::importSkill, viewModel::saveMcpServer,
-                    viewModel::removeMcpServer, viewModel::importMcpConfig, viewModel::testMcpServer,
+                    viewModel::removeSkill, viewModel::importSkill, viewModel::importDshPlugin, viewModel::saveMcpServer,
+                    viewModel::removeMcpServer, viewModel::importMcpConfig, viewModel::testMcpServer, viewModel::dshPreview,
                     { kind, source, query, more -> viewModel.browseCatalog(kind, source, query, more) }, viewModel::refreshCatalog, viewModel::inspectCatalogSkill, viewModel::installCatalogSkill, viewModel::inspectCatalogServer, viewModel::readCatalogDocument,
                 ),
                 modifier = listPageModifier,

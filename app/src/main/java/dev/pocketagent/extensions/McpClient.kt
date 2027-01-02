@@ -163,6 +163,11 @@ class McpClient(private val config: McpServerConfig, private val transport: McpT
         reply.optJSONObject("error")?.let { error("MCP 错误 ${it.optInt("code")}: ${it.optString("message").take(400)}") }
         return reply.optJSONObject("result") ?: error("MCP 结果格式无效")
     }
+    internal val pauseCustomPrompt: Boolean get() = config.dshActive
+    internal suspend fun dsh(event: String, params: JSONObject = JSONObject()): JSONObject = serial.withLock {
+        check(config.isDsh && connected && config.enabled && (event == "stats" || event == "preview" || config.dshConversation))
+        request("dsh/$event", params)
+    }
     suspend fun tools(): List<McpTool> = serial.withLock {
         if (!connected) {
             val result = request("initialize", JSONObject().put("protocolVersion", "2025-03-26")

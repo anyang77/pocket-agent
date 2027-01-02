@@ -13,6 +13,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+// Only fresh, approved connections from this turn may replace the local catalog.
+internal fun McpServerState.suppliesSkillsFor(config: McpServerConfig): Boolean =
+    config.dshActive && id == config.id && error == null && !connecting && dshSkillCount > 0 &&
+        "codemate_skill_list" in tools && "codemate_skill_read" in tools
+
 class AgentExtensions(
     val repository: ExtensionRepository, val skills: SkillRepository, val subagents: SubagentManager,
     private val runtime: TermuxRuntime, private val workspace: () -> File, private val audit: AuditLog,
@@ -24,6 +29,12 @@ class AgentExtensions(
     private var turnSkills = emptyList<SkillInfo>()
     private var turnServers = emptyList<McpServerConfig>()
     private val stateLock = Any()
+    internal val dsh = DshTurn { id, message ->
+        clients.remove(id)?.close()
+        remoteTools.entries.removeAll { it.value.serverId == id }
+        state(id, McpServerState(id, "插件已隔离", error = message))
+        audit.append("dsh", "插件回调异常", id, "failed")
+    }
 
     suspend fun prepare(authorize: suspend (PermissionRequest) -> PermissionDecision) {
         turnSkills = withContext(Dispatchers.IO) { skills.list(workspace()).filter { it.enabled } }
@@ -33,12 +44,24 @@ class AgentExtensions(
             // Approval dialogs are serialized; independent network handshakes run only after approval.
             val allowed = turnServers.filter { config ->
                 authorize(PermissionRequest(if (config.transport == "http") PermissionKind.NETWORK else PermissionKind.RUN_COMMAND,
-                    "连接 MCP · ${config.name}", if (config.transport == "http") config.url else "${config.command} ${config.args.joinToString(" ")}")).allowed
+                    if (config.isDsh) "运行 ${config.name}" else "连接 MCP · ${config.name}",
+                    if (config.dshConversation) "本地 JS · 参与本轮对话，接收输入和可见回复，提供补充上下文"
+                    else if (config.transport == "http") config.url else "${config.command} ${config.args.joinToString(" ")}")).allowed
             }
-            allowed.map { config -> async { runCatching { connect(config) }.onFailure {
-                if (it is CancellationException) throw it
-                state(config.id, McpServerState(config.id, "连接失败", error = safeError(it)))
-            } } }.awaitAll()
+            val connected = allowed.map { config -> async {
+                try { config to connect(config) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    state(config.id, McpServerState(config.id, "连接失败", error = safeError(e)))
+                    null
+                }
+            } }.awaitAll().filterNotNull()
+            if (connected.any { (config, result) -> result.suppliesSkillsFor(config) }) {
+                turnSkills = emptyList()
+            }
+            dsh.attach(connected.mapNotNull { (config, _) ->
+                if (config.isDsh && config.dshConversation) clients[config.id]?.let { config.id to it } else null
+            }.toMap())
         }
     }
     fun instructions(): String = buildString {
@@ -95,7 +118,9 @@ class AgentExtensions(
             }
             "read_skill_resource" -> {
                 audit.append("skill", "读取技能资料", args.getString("path"), "started")
-                val content = skills.readResource(args.getString("id"), args.getString("path"), workspace())
+                val id = args.getString("id")
+                require(turnSkills.any { it.id == id && !it.builtIn }) { "本轮未启用该技能" }
+                val content = skills.readResource(id, args.getString("path"), workspace())
                 return ExtensionToolResult(content, preview = "读取技能资料 · ${args.getString("path")}")
             }
             "spawn_subagent" -> {
@@ -124,7 +149,27 @@ class AgentExtensions(
     suspend fun connect(config: McpServerConfig): McpServerState = withContext(Dispatchers.IO) {
         disconnect(config.id)
         state(config.id, McpServerState(config.id, "连接中", connecting = true))
-        val transport = try { if (config.transport == "http") HttpMcpTransport(config) else {
+        val transport = try { if (config.isDsh) {
+            require(config.enabled && repository.servers().contains(config)) { "请先启用受信任的 DSH 插件" }
+            // Android's /data/user/0 alias differs from the physical working directory Node sees.
+            val plugin = File(repository.plugins.directory(config.id).path.replaceFirst(Regex("^/data/user/0/"), "/data/data/"))
+            val home = File(plugin, "state")
+            val bridge = repository.bridgeFor(plugin)
+            val node = File(runtime.prefix, "bin/node")
+            require(node.isFile) { "请先安装 Node.js 26 或更高版本" }
+            val linker = if (android.os.Process.is64Bit()) "/system/bin/linker64" else "/system/bin/linker"
+            val process = ProcessBuilder(linker, node.path, "--permission", "--preserve-symlinks", "--preserve-symlinks-main",
+                "--no-addons", "--max-old-space-size=256",
+                "--allow-fs-read=${plugin.path}", "--allow-fs-write=${home.path}", bridge.path)
+                .directory(plugin).apply {
+                    environment().clear()
+                    environment()["LD_LIBRARY_PATH"] = runtime.environmentArray().first { it.startsWith("LD_LIBRARY_PATH=") }.substringAfter('=')
+                    environment()["HOME"] = home.path
+                    environment()["TMPDIR"] = home.path
+                    environment()["DSH_HOME"] = home.path
+                }.start()
+            StdioMcpTransport(process, plugin)
+        } else if (config.transport == "http") HttpMcpTransport(config) else {
             require(runtime.isBaseReady()) { "请先完成内置 Termux 环境安装" }
             if (config.command in listOf("npx", "uvx")) require(File(runtime.prefix, "bin/${config.command}").canExecute()) {
                 if (config.command == "npx") "内置环境缺少 Node.js，请在 Termux 终端运行 pkg install nodejs-lts"
@@ -146,14 +191,26 @@ class AgentExtensions(
         clients[config.id] = client
         try {
             val tools = withTimeout(30_000) { client.tools() }
+            val stats = if (config.isDsh) withTimeout(5_000) { client.dsh("stats") } else null
             tools.forEach { remoteTools[it.definition.name] = it }
-            McpServerState(config.id, "已连接", tools.size, tools.map { it.remoteName }).also { state(config.id, it) }
+            McpServerState(config.id, "已连接", tools.size, tools.map { it.remoteName },
+                dshDetails = stats?.let(::dshConnectionDetails), dshSkillCount = stats?.optInt("skills") ?: 0,
+                hasDshPreview = stats != null && (stats.optInt("panels") > 0 || stats.optInt("presets") > 0))
+                .also { state(config.id, it) }
         } catch (error: Exception) {
             client.close(); clients.remove(config.id, client)
             state(config.id, McpServerState(config.id, "连接失败", error = safeError(error)))
             throw error
         }
     }
+    internal suspend fun dshPreview(id: String): String = withContext(Dispatchers.IO) {
+        check(repository.servers().any { it.id == id && it.enabled && it.isDsh })
+        val client = checkNotNull(clients[id])
+        val result = withTimeoutOrNull(3_000) { client.dsh("preview") } ?: error("预览超时")
+        check(clients[id] === client)
+        result.optString("text").take(12000)
+    }
+
     fun disconnect(id: String) {
         clients.remove(id)?.close()
         remoteTools.entries.removeAll { it.value.serverId == id }
